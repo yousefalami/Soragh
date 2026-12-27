@@ -275,16 +275,19 @@ static Margins Combine(const Margins *m, int n) {
             PDFPage *page = [[self textDocument] pageAtIndex:(NSUInteger)n];
             // A few stray characters (a scanner app's stamp) don't count as text.
             BOOL hasText = [[Folded alloc] initWithString:page.string ?: @""].count >= 30;
-            if (page && !token.cancelled && (force || !hasText)) {
+            if (!force) o = self->_ocr[@(n)];   // read in the meantime
+            BOOL fresh = !o;
+            long lost = VQKetabLost();
+            if (fresh && page && !token.cancelled && (force || !hasText)) {
                 NSError *problem = nil;
                 o = VQRecognize(page, engine, &problem);
                 e = problem;
             }
-            if (o) {
+            if (o && fresh) {
                 self->_ocr[@(n)] = o;
                 self->_text[@(n)] = nil;
             }
-            if (o && !self->_password) {
+            if (o && fresh && !self->_password && lost == VQKetabLost()) {   // where Ketab failed, read again next time
                 [[NSFileManager defaultManager] createDirectoryAtURL:self->_store withIntermediateDirectories:YES attributes:nil error:NULL];
                 [[o plist] writeToURL:[self->_store URLByAppendingPathComponent:[NSString stringWithFormat:@"%ld.plist", (long)n]] error:NULL];
             }
@@ -481,8 +484,9 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
     OverlayView *_overlay;
     NSMutableDictionary<NSNumber *, OCRPage *> *_ocr;
     NSMutableIndexSet *_tried;         // pages already looked at automatically
-    CancelToken *_ocrToken;
-    NSInteger _ocrRunning;
+    NSMutableDictionary<NSNumber *, CancelToken *> *_waiting;   // pages asked for automatically and not finished
+    CancelToken *_ocrToken, *_allToken;   // pages asked for by hand, Recognize All Pages
+    NSInteger _ocrRunning, _forgotten;    // _forgotten: how often the recognized text was deleted
     BOOL _ocrAll, _dragging, _dragged;
     NSString *_ocrNote;                // shown in the status bar
     NSInteger _selPage;                // -1 when nothing is selected
@@ -521,6 +525,7 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
         _reader = [[PageReader alloc] initWithURL:url password:pw];
         _ocr = [NSMutableDictionary dictionary];
         _tried = [NSMutableIndexSet indexSet];
+        _waiting = [NSMutableDictionary dictionary];
         _ocrToken = [[CancelToken alloc] init];
         _selPage = -1;
         w.delegate = self;
@@ -699,7 +704,10 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
     _overlay.needsDisplay = YES;
     if (n) [self recognizeSoon];
 }
-- (void)refreshOverlay:(NSNotification *)n { _overlay.needsDisplay = YES; }
+- (void)refreshOverlay:(NSNotification *)n {
+    _overlay.needsDisplay = YES;
+    [self recognizeSoon];   // scrolling shows a new page before it becomes the current one
+}
 // PDFKit lets people edit a note in its own popup; treat a click on one as a possible edit.
 - (void)annotationHit:(NSNotification *)n {
     PDFAnnotation *a = n.userInfo[@"PDFAnnotationHit"];
@@ -946,6 +954,8 @@ static OCREngine ChosenEngine(void) { return (OCREngine)[[NSUserDefaults standar
     }];
 }
 
+static NSString *const Reading = @"Reading text…";
+
 // Like Preview: read a page only once the reader stops on it.
 - (void)recognizeSoon {
     [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(recognizeVisible) object:nil];
@@ -962,41 +972,53 @@ static OCREngine ChosenEngine(void) { return (OCREngine)[[NSUserDefaults standar
         }
         return;
     }
+    NSMutableIndexSet *shown = [NSMutableIndexSet indexSet];
     for (PDFPage *p in _view.visiblePages) {
         NSUInteger n = [_doc indexForPage:p];
-        if (n >= _doc.pageCount || _ocr[@(n)] || [_tried containsIndex:n]) continue;
-        [_tried addIndex:n];
-        [self recognize:(NSInteger)n force:NO then:nil];
+        if (n < _doc.pageCount) [shown addIndex:n];
     }
+    // Pages the reader has left again must not keep this one waiting.
+    for (NSNumber *n in _waiting.allKeys) {
+        if ([shown containsIndex:n.unsignedIntegerValue]) continue;
+        _waiting[n].cancelled = YES;
+        _waiting[n] = nil;
+        [_tried removeIndex:n.unsignedIntegerValue];
+    }
+    [shown enumerateIndexesUsingBlock:^(NSUInteger n, BOOL *stop) {
+        if (self->_ocr[@(n)] || [self->_tried containsIndex:n]) return;
+        [self->_tried addIndex:n];
+        CancelToken *token = self->_waiting[@(n)] = [[CancelToken alloc] init];
+        [self recognize:(NSInteger)n force:NO token:token then:nil];
+    }];
 }
-- (void)recognize:(NSInteger)n force:(BOOL)force then:(void (^)(BOOL ok))then {
+- (void)recognize:(NSInteger)n force:(BOOL)force token:(CancelToken *)token then:(void (^)(void))then {
     _ocrRunning++;
     __weak DocController *weak = self;
-    CancelToken *token = _ocrToken;
+    NSInteger forgotten = _forgotten;
     [_reader recognize:n engine:ChosenEngine() force:force token:token done:^(OCRPage *o, NSError *e) {
         DocController *me = weak;
         if (!me) return;
         me->_ocrRunning--;
-        if (token.cancelled) return;
-        if (o) {
+        if (me->_waiting[@(n)] == token) me->_waiting[@(n)] = nil;
+        if (forgotten != me->_forgotten) return;
+        if (o) {   // also when it was stopped: the page is finished, so keep it
             if (me->_selPage == n) [me clearOCRSelection];
             me->_ocr[@(n)] = o;
         }
-        if (e) me->_ocrNote = [@"OCR: " stringByAppendingString:e.localizedDescription];
-        else if (!me->_ocrAll) me->_ocrNote = me->_ocrRunning ? @"Reading text…" : nil;
+        if (e && !token.cancelled) me->_ocrNote = [@"OCR: " stringByAppendingString:e.localizedDescription];
+        else if (!me->_ocrRunning && [me->_ocrNote isEqualToString:Reading]) me->_ocrNote = nil;
         [me viewChanged:nil];
-        if (then) then(e == nil);
+        if (then && !token.cancelled) then();
     }];
-    if (!_ocrAll) _ocrNote = @"Reading text…";
+    if (!_ocrAll) _ocrNote = Reading;
     [self viewChanged:nil];
 }
-- (void)recognizePage:(id)sender { [self recognize:(NSInteger)[self pageIndex] force:YES then:nil]; }
+- (void)recognizePage:(id)sender { [self recognize:(NSInteger)[self pageIndex] force:YES token:_ocrToken then:nil]; }
 
 - (void)recognizeAll:(id)sender {
     if (_ocrAll) {
         _ocrAll = NO;
-        _ocrToken.cancelled = YES;
-        _ocrToken = [[CancelToken alloc] init];
+        _allToken.cancelled = YES;
         _ocrNote = @"OCR stopped. Finished pages are kept.";
         [self viewChanged:nil];
         return;
@@ -1007,6 +1029,7 @@ static OCREngine ChosenEngine(void) { return (OCREngine)[[NSUserDefaults standar
         return;
     }
     _ocrAll = YES;
+    _allToken = [[CancelToken alloc] init];
     [self recognizeFrom:0];
 }
 - (void)recognizeFrom:(NSInteger)n {
@@ -1020,9 +1043,14 @@ static OCREngine ChosenEngine(void) { return (OCREngine)[[NSUserDefaults standar
     }
     _ocrNote = [NSString stringWithFormat:@"OCR: page %ld of %lu", (long)n + 1, (unsigned long)_doc.pageCount];
     __weak DocController *weak = self;
-    [self recognize:n force:NO then:^(BOOL ok) { [weak recognizeFrom:n + 1]; }];
+    [self recognize:n force:NO token:_allToken then:^{ [weak recognizeFrom:n + 1]; }];
 }
 
+- (void)cancelOCR {
+    _ocrToken.cancelled = _allToken.cancelled = YES;
+    for (NSNumber *n in _waiting) _waiting[n].cancelled = YES;
+    [_waiting removeAllObjects];
+}
 - (void)forgetOCR:(id)sender {
     NSAlert *a = [[NSAlert alloc] init];
     a.messageText = @"Delete the recognized text of this PDF?";
@@ -1031,7 +1059,8 @@ static OCREngine ChosenEngine(void) { return (OCREngine)[[NSUserDefaults standar
     [a addButtonWithTitle:@"Cancel"];
     if ([a runModal] != NSAlertFirstButtonReturn) return;
     _ocrAll = NO;
-    _ocrToken.cancelled = YES;
+    _forgotten++;
+    [self cancelOCR];
     _ocrToken = [[CancelToken alloc] init];
     [_reader forgetOCR];
     [_ocr removeAllObjects];
@@ -1423,7 +1452,7 @@ static OCREngine ChosenEngine(void) { return (OCREngine)[[NSUserDefaults standar
 - (BOOL)windowShouldClose:(NSWindow *)w { return [self confirmClose]; }
 - (void)windowWillClose:(NSNotification *)n {
     _token.cancelled = YES;
-    _ocrToken.cancelled = YES;
+    [self cancelOCR];
     [NSObject cancelPreviousPerformRequestsWithTarget:self];
     if (_monitor) [NSEvent removeMonitor:_monitor];
     _monitor = nil;
@@ -1597,6 +1626,7 @@ static int CommandLine(NSArray<NSString *> *a) {
     OCREngine engine = [last isEqualToString:@"vision"] ? OCREngineVision
                      : [last isEqualToString:@"ketab"] ? OCREngineKetab
                      : [last isEqualToString:@"tesseract"] ? OCREngineTesseract : OCREngineAuto;
+    if ([c isEqualToString:@"--ketab-serve"]) return VQKetabServe(STDIN_FILENO, out);
     if ([c isEqualToString:@"--ketab-test"]) return VQKetabSelfTest() ? 0 : 1;
     if ([c isEqualToString:@"--compile-model"] && a.count == 4) {   // for build.sh: Xcode's compiler isn't in the command line tools
         NSError *e = nil;

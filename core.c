@@ -803,6 +803,102 @@ static void sort_by(Order *o, int a, int n, int key, int down) {   // insertion 
     }
 }
 
+// Newspapers: columns side by side, some headlines across several of them, and no empty strip through the whole page.
+// A line comes before the ones below it in its column, and a column before the next one, unless a headline
+// across both lies between them (Breuel 2003). x is compared a little inside the boxes, which touch now and then.
+static int over(const double *a, const double *b) {
+    double ha = a[3] - a[1], hb = b[3] - b[1], wa = a[2] - a[0], wb = b[2] - b[0];
+    double ia = ha * .3 < wa * .1 ? ha * .3 : wa * .1, ib = hb * .3 < wb * .1 ? hb * .3 : wb * .1;
+    return (a[2] - ia < b[2] - ib ? a[2] - ia : b[2] - ib) > (a[0] + ia > b[0] + ib ? a[0] + ia : b[0] + ib);
+}
+static int same_row(const double *a, const double *b) {
+    double ma = (a[1] + a[3]) / 2, mb = (b[1] + b[3]) / 2;
+    return ma > b[1] && ma < b[3] && mb > a[1] && mb < a[3];
+}
+static int before(const double (*own)[4], const double (*b)[4], int n, int rtl, int i, int j) {
+    const double *p = b[i], *q = b[j];
+    double y = p[1] + p[3], z = q[1] + q[3];
+    int row = same_row(own[i], own[j]) && !over(own[i], own[j]);   // two pieces of one line: in reading direction
+    if (over(p, q) && !row) return y > z || (y == z && i < j);
+    if (rtl ? own[i][0] + own[i][2] < own[j][0] + own[j][2] : own[i][0] + own[i][2] > own[j][0] + own[j][2]) return 0;
+    if (y >= z || row) return 1;
+    for (int k = 0; k < n; k++) {   // q is higher up: does something across both keep them apart?
+        double m = b[k][1] + b[k][3];
+        if (m > y && m < z && over(b[k], p) && over(b[k], q)) return 0;
+    }
+    return 1;
+}
+// The column a line is in: above and below it, at least two lines each of the same size and from the same edge to the
+// same edge. Lines are found in pieces where something is printed over them, and the pieces must not become columns.
+static int frame(const double (*b)[4], int n, int i, double out[4]) {
+    const double *p = b[i];
+    double h = p[3] - p[1];
+    int above = 0;
+    for (int k = 0; k < n; k++) {
+        const double *c = b[k];
+        double t = c[3] - c[1], up = (c[1] + c[3] - p[1] - p[3]) / 2;
+        if (up < h / 2 || up > 45 * h || t > 1.5 * h || h > 1.5 * t || c[0] > p[0] + h || c[2] < p[2] - h) continue;
+        int below = 0;
+        for (int m = 0; m < n; m++) {
+            const double *d = b[m];
+            double u = d[3] - d[1], down = (p[1] + p[3] - d[1] - d[3]) / 2, x = d[0] - c[0], y = d[2] - c[2];
+            below += down > h / 2 && down < 45 * h && u < 1.5 * h && h < 1.5 * u && x < h && x > -h && y < h && y > -h;
+        }
+        if (below < 2 || ++above < 2) continue;
+        out[0] = c[0] < p[0] ? c[0] : p[0];
+        out[2] = c[2] > p[2] ? c[2] : p[2];
+        return 1;
+    }
+    return 0;
+}
+// A short line, the last one of a paragraph or one in the middle of a headline, stands for its whole column:
+// it gets the width of the line above or below it, if nothing else is in that place.
+static void widen(const double (*b)[4], int n, int i, double out[4]) {
+    double h = b[i][3] - b[i][1], width = 0;
+    memcpy(out, b[i], 4 * sizeof(double));
+    if (frame(b, n, i, out)) return;
+    for (int k = 0; k < n; k++) {
+        double t = b[k][3] - b[k][1], gap = b[k][1] > b[i][1] ? b[k][1] - b[i][3] : b[i][1] - b[k][3];
+        double w[4] = { b[k][0] < b[i][0] ? b[k][0] : b[i][0], b[i][1], b[k][2] > b[i][2] ? b[k][2] : b[i][2], b[i][3] };
+        if (k == i || same_row(b[k], b[i]) || !over(b[k], b[i]) || gap > 1.5 * (h < t ? h : t) || h > 2 * t || t > 2 * h) continue;
+        if (width && w[2] - w[0] >= width) continue;   // the narrower one of the two
+        int taken = 0;
+        for (int j = 0; j < n && !taken; j++) taken = j != i && b[j][1] < b[i][3] && b[j][3] > b[i][1] && over(b[j], w) && !over(b[j], b[i]);
+        if (taken) continue;
+        width = w[2] - w[0];
+        memcpy(out, w, sizeof w);
+    }
+}
+static int columns(Order *o, int a, int n) {
+    int *wait = calloc((size_t)n, sizeof(int));
+    char *first = malloc((size_t)n * (size_t)n);
+    double (*own)[4] = malloc((size_t)n * sizeof *own), (*b)[4] = malloc((size_t)n * sizeof *b);
+    int ok = wait && first && own && b;
+    for (int i = 0; ok && i < n; i++) memcpy(own[i], o->b[o->idx[a + i]], sizeof *own);
+    for (int i = 0; ok && i < n; i++) widen((const double (*)[4])own, n, i, b[i]);
+    for (int i = 0; ok && i < n; i++)
+        for (int j = 0; j < n; j++) wait[j] += first[i * n + j] = (char)(i != j && before((const double (*)[4])own, (const double (*)[4])b, n, o->rtl, i, j));
+    for (int k = 0, last = -1; ok && k < n; k++) {
+        int best = -1, score = 0;
+        for (int i = 0; i < n; i++) {
+            if (wait[i] < 0) continue;
+            // Stay in the column if possible. Boxes can also wait for each other in a circle: then the freest one goes.
+            int s = wait[i] * 2 + !(last >= 0 && over(b[last], b[i]));
+            if (best < 0 || s < score || (s == score && b[i][3] > b[best][3])) { best = i; score = s; }
+        }
+        o->order[o->n++] = o->idx[a + best];
+        wait[best] = -1;
+        for (int j = 0; j < n; j++) if (first[best * n + j] && wait[j] > 0) wait[j]--;
+        last = best;
+    }
+    free(first);
+    free(wait);
+    free(own);
+    free(b);
+    return ok;
+}
+
+enum { MANY = 6 };   // this many lines with a neighbour in the same row are columns, not lines found in two pieces
 static void cut(Order *o, int a, int n, int depth) {
     if (n <= 0) return;
     double height = 0;
@@ -831,8 +927,15 @@ static void cut(Order *o, int a, int n, int depth) {
             return;
         }
     }
-    // Otherwise split at the tallest empty horizontal strip.
     sort_by(o, a, n, 3, 1);
+    int pairs = 0;
+    for (int i = a; i < a + n && n >= 6; i++)
+        for (int j = i + 1; j < a + n; j++) {
+            const double *p = o->b[o->idx[i]], *q = o->b[o->idx[j]];
+            if (same_row(p, q) && !over(p, q)) { pairs++; break; }
+        }
+    if (pairs >= MANY && columns(o, a, n)) return;
+    // Otherwise split at the tallest empty horizontal strip.
     double low = o->b[o->idx[a]][1], best = 0;
     int at = 0;
     if (n >= 6 && depth < 200)

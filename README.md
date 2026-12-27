@@ -83,10 +83,11 @@ Recognized text is saved unencrypted in `~/Library/Application Support/Soragh/OC
 
 ## Known gaps
 
+- Newspaper pages are read column by column, but this was tried on two newspapers only. Lines under a watermark can be missed or end up in the wrong place, and a strip of the next page in the picture is read too
 - An exported searchable PDF loses links, and its annotations become plain drawing. Sideways pages come out upright
 - Recognize All Pages skips pages that are already done; use Recognize This Page after changing engines
 - In an exported PDF, half-spaces come back as spaces when you copy or search
-- Ketab needs a Mac with Metal. Soragh tests it once in a separate process and does without it if it fails
+- Ketab needs a Mac with Metal. It runs in a separate process, so a crash in it does not close Soragh. Soragh tests it once and does without it if it fails
 - The interface is in English only
 
 ## Contributing

@@ -4,6 +4,7 @@
 #import <CoreML/CoreML.h>
 #import <CoreText/CoreText.h>
 #import <Metal/Metal.h>
+#include <poll.h>
 
 enum { ROWS = 48 };
 
@@ -109,36 +110,142 @@ NSData *VQKetabPicture(const uint8_t *gray, int w, int h, const double tl[2], co
     return picture;
 }
 
-static KetabLine *Read(const uint8_t *gray, int w, int h, const double tl[2], const double tr[2], const double bl[2]) {
+#pragma mark - The helper process
+
+// Core ML ends the whole process when something goes wrong inside it, now and then while it loads the model. So the
+// model runs in a second Soragh (--ketab-serve), and when that one dies, a new one is started. It ends when its input does.
+// Question: used, stride, ROWS * stride numbers. Answer: steps, classes, steps * classes numbers; 0 steps: could not read it.
+enum { WAIT = 60, TRIES = 3, LOST = 3, REST = 600 };   // seconds for one line, tries for one line, lines lost in a row before a rest of so many seconds
+
+static double Now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9; }   // stands still while the Mac sleeps
+
+typedef enum { Done, Died, Stuck } Outcome;
+static Outcome Move(int fd, void *data, size_t n, BOOL out, double until) {
+    for (char *p = data; n;) {
+        struct pollfd f = { fd, out ? POLLOUT : POLLIN, 0 };
+        double left = until - Now();
+        if (left <= 0) return Stuck;
+        int ready = poll(&f, 1, (int)(MIN(left, 1000) * 1000) + 1);
+        if (!ready) continue;
+        ssize_t k = ready < 0 ? -1 : out ? write(fd, p, n) : read(fd, p, n);
+        if (k < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (k <= 0) return Died;
+        p += k;
+        n -= (size_t)k;
+    }
+    return Done;
+}
+
+// steps * classes numbers, log probabilities
+static NSData *Predict(const float *picture, int32_t used, int32_t stride, int32_t *steps, int32_t *classes) {
     MLModel *model = Model();
-    Shape s;
-    NSMutableData *columns = [NSMutableData data];
-    NSData *picture = model ? Prepare(gray, w, h, tl, tr, bl, &s, columns) : nil;
-    if (!picture) return nil;
-    int used = s.used, length = s.length;
-    MLMultiArray *image = [[MLMultiArray alloc] initWithShape:@[ @1, @1, @(ROWS), @(s.stride) ] dataType:MLMultiArrayDataTypeFloat32 error:NULL];
+    if (!model) return nil;
+    MLMultiArray *image = [[MLMultiArray alloc] initWithShape:@[ @1, @1, @(ROWS), @(stride) ] dataType:MLMultiArrayDataTypeFloat32 error:NULL];
     MLMultiArray *width = [[MLMultiArray alloc] initWithShape:@[ @1 ]
                                                      dataType:model.modelDescription.inputDescriptionsByName[@"widths"].multiArrayConstraint.dataType error:NULL];
     if (!image || !width) return nil;
-    memcpy(image.dataPointer, picture.bytes, picture.length);
+    memcpy(image.dataPointer, picture, ROWS * (size_t)stride * sizeof(float));
     width[0] = @(used);
     NSDictionary *input = @{ @"image" : image, @"widths" : width };
     id<MLFeatureProvider> result = [model predictionFromFeatures:[[MLDictionaryFeatureProvider alloc] initWithDictionary:input error:NULL] error:NULL];
     MLMultiArray *p = [result featureValueForName:@"logprobs"].multiArrayValue;
+    if (p.shape.count != 3 || p.dataType != MLMultiArrayDataTypeFloat32) return nil;
+    *steps = (int32_t)MIN((used + 3) / 4, p.shape[1].longValue);
+    *classes = p.shape[2].intValue;
+    long across = p.strides[1].longValue, next = p.strides[2].longValue;
+    const float *log = p.dataPointer;
+    NSMutableData *d = [NSMutableData dataWithLength:(NSUInteger)*steps * (NSUInteger)*classes * sizeof(float)];
+    float *to = d.mutableBytes;
+    for (long t = 0; t < *steps; t++) for (long c = 0; c < *classes; c++) *to++ = log[t * across + c * next];
+    return d;
+}
+
+int VQKetabServe(int in, int out) {
+    int32_t q[2];
+    static float picture[ROWS * 1600];
+    while (Move(in, q, sizeof q, NO, INFINITY) == Done) @autoreleasepool {
+        if (q[0] < 1 || q[0] > q[1] || q[1] > 1600 || Move(in, picture, ROWS * (size_t)q[1] * sizeof(float), NO, INFINITY) != Done) return 1;
+        int32_t size[2] = { 0, 0 };
+        NSData *d = Predict(picture, q[0], q[1], size, size + 1);
+        if (!d) size[0] = size[1] = 0;
+        if (Move(out, size, sizeof size, YES, INFINITY) != Done || (d && Move(out, (void *)d.bytes, d.length, YES, INFINITY) != Done)) return 1;
+    }
+    return 0;
+}
+
+static NSTask *Start(void) {
+    NSTask *task = [[NSTask alloc] init];
+    task.executableURL = [NSBundle mainBundle].executableURL;
+    task.arguments = @[ @"--ketab-serve" ];
+    task.standardInput = [NSPipe pipe];
+    task.standardOutput = [NSPipe pipe];
+    task.standardError = [NSFileHandle fileHandleWithNullDevice];
+    task.qualityOfService = NSQualityOfServiceUserInitiated;
+    int fd = [task.standardInput fileHandleForWriting].fileDescriptor;
+    fcntl(fd, F_SETNOSIGPIPE, 1);   // a helper that died must not take Soragh with it
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    return [task launchAndReturnError:NULL] ? task : nil;
+}
+
+static long lost;
+long VQKetabLost(void) { @synchronized([KetabLine class]) { return lost; } }
+
+// Predict, in the helper. Call it with the lock held.
+static NSData *Ask(NSData *picture, int32_t used, int32_t stride, int32_t *steps, int32_t *classes) {
+    static NSTask *helper;
+    static int row;        // lines lost in a row
+    static double rest;    // no more tries before this time
+    if (Now() < rest) { lost++; return nil; }
+    Outcome o = Died;
+    for (int try = 0; try < TRIES && o == Died; try++) {
+        if (!helper && !(helper = Start())) break;
+        int in = [helper.standardInput fileHandleForWriting].fileDescriptor, out = [helper.standardOutput fileHandleForReading].fileDescriptor;
+        double until = Now() + WAIT;
+        int32_t q[2] = { used, stride }, size[2];
+        NSMutableData *d = nil;
+        o = Move(in, q, sizeof q, YES, until);
+        if (o == Done) o = Move(in, (void *)picture.bytes, picture.length, YES, until);
+        if (o == Done) o = Move(out, size, sizeof size, NO, until);
+        if (o == Done && (size[0] < 0 || size[0] > 1600 || size[1] < 0 || size[1] > 10000)) o = Died;
+        if (o == Done) {
+            d = [NSMutableData dataWithLength:(NSUInteger)size[0] * (NSUInteger)size[1] * sizeof(float)];
+            o = Move(out, d.mutableBytes, d.length, NO, until);
+        }
+        if (o == Done) {
+            row = 0;
+            *steps = size[0];
+            *classes = size[1];
+            return size[0] ? d : nil;
+        }
+        if (helper.running) kill(helper.processIdentifier, SIGKILL);
+        helper = nil;
+    }
+    lost++;
+    if (++row >= LOST || o == Stuck) { row = 0; rest = Now() + REST; }
+    return nil;
+}
+
+static KetabLine *Read(const uint8_t *gray, int w, int h, const double tl[2], const double tr[2], const double bl[2]) {
+    Shape s;
+    NSMutableData *columns = [NSMutableData data];
     NSArray<NSString *> *alphabet = Alphabet();
-    if (p.shape.count != 3 || p.dataType != MLMultiArrayDataTypeFloat32 || p.shape[2].unsignedIntegerValue != alphabet.count + 1) return nil;
+    NSData *picture = ModelURL() && alphabet.count ? Prepare(gray, w, h, tl, tr, bl, &s, columns) : nil;
+    if (!picture) return nil;
+    int used = s.used, length = s.length;
+    int32_t steps = 0, classes = 0;
+    NSData *p = Ask(picture, used, s.stride, &steps, &classes);
+    if (!p || classes != (int32_t)alphabet.count + 1) return nil;
 
     // One column of probabilities per 4 pixels; class 0 is "nothing new here".
-    long steps = MIN((used + 3) / 4, p.shape[1].longValue), across = p.strides[1].longValue, next = p.strides[2].longValue;
-    const float *log = p.dataPointer;
+    const float *log = p.bytes;
     NSMutableData *letters = [NSMutableData data];
     double sum = 0;
     int last = 0;
     for (long t = 0; t < steps; t++) {
-        const float *q = log + t * across;
+        const float *q = log + t * classes;
         int best = 0;
-        for (int c = 1; c <= (int)alphabet.count; c++) if (q[c * next] > q[best * next]) best = c;
-        float conf = expf(q[best * next]);
+        for (int c = 1; c < classes; c++) if (q[c] > q[best]) best = c;
+        float conf = expf(q[best]);
         if (!isfinite(conf)) return nil;
         if (best && best != last) {
             VQLetter l = { [alphabet[(NSUInteger)best - 1] characterAtIndex:0], conf, (float)((t + .5) * 4 * length / used) };
@@ -158,7 +265,7 @@ static KetabLine *Read(const uint8_t *gray, int w, int h, const double tl[2], co
 }
 
 KetabLine *VQKetabRead(const uint8_t *gray, int w, int h, const double tl[2], const double tr[2], const double bl[2]) {
-    @synchronized([KetabLine class]) { return Read(gray, w, h, tl, tr, bl); }   // a model reads one thing at a time
+    @synchronized([KetabLine class]) { return Read(gray, w, h, tl, tr, bl); }   // one line at a time
 }
 
 #pragma mark - Does it work here?
@@ -206,22 +313,11 @@ static BOOL Test(void) {
                      file.fileModificationDate.timeIntervalSince1970, gpu.name];
     NSDictionary *known = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"KetabTest"];
     NSNumber *works = [known[@"on"] isEqual:key] ? known[@"works"] : nil;
-    if (![works isKindOfClass:[NSNumber class]]) {
-        // In a process of its own: where Core ML crashes, Soragh must not.
-        NSTask *task = [[NSTask alloc] init];
-        task.executableURL = [NSBundle mainBundle].executableURL;
-        task.arguments = @[ @"--ketab-test" ];
-        task.standardOutput = task.standardError = [NSFileHandle fileHandleWithNullDevice];
-        dispatch_semaphore_t finished = dispatch_semaphore_create(0);
-        task.terminationHandler = ^(NSTask *t) { dispatch_semaphore_signal(finished); };
-        if (![task launchAndReturnError:NULL]) { reason = @"the test did not start"; return NO; }
-        if (dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 60 * NSEC_PER_SEC))) {
-            [task terminate];
-            reason = @"the test took too long";
-            return NO;
-        }
-        works = @(task.terminationReason == NSTaskTerminationReasonExit && task.terminationStatus == 0);
-        [[NSUserDefaults standardUserDefaults] setObject:@{ @"on" : key, @"works" : works } forKey:@"KetabTest"];
+    // The model may fail now and then where it works a moment later: a failure counts for a day only.
+    NSDate *when = [known[@"when"] isKindOfClass:[NSDate class]] ? known[@"when"] : [NSDate distantPast];
+    if (![works isKindOfClass:[NSNumber class]] || (!works.boolValue && fabs(when.timeIntervalSinceNow) > 86400)) {
+        works = @(VQKetabSelfTest());
+        [[NSUserDefaults standardUserDefaults] setObject:@{ @"on" : key, @"works" : works, @"when" : [NSDate date] } forKey:@"KetabTest"];
     }
     reason = works.boolValue ? [@"works, on " stringByAppendingString:gpu.name] : @"failed its test on this Mac, so it is not used";
     return works.boolValue;

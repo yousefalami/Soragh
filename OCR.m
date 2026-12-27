@@ -70,12 +70,12 @@ static NSString *PersianSpelling(NSString *s) {
     const VQWord *w = self.words;
     return [_text substringWithRange:NSMakeRange((NSUInteger)w[a].start, (NSUInteger)(w[b].start + w[b].len - w[a].start))];
 }
-- (NSDictionary *)plist { return @{ @"v" : @5, @"angle" : @(_angle), @"text" : _text, @"engine" : _engine, @"words" : _words }; }
+- (NSDictionary *)plist { return @{ @"v" : @8, @"angle" : @(_angle), @"text" : _text, @"engine" : _engine, @"words" : _words }; }
 - (instancetype)initWithPlist:(NSDictionary *)p {
     NSString *t = p[@"text"], *e = p[@"engine"];
     NSData *d = p[@"words"];
-    // Pages saved before Ketab took part are read again.
-    if (![p[@"v"] isEqual:@5] || ![p[@"angle"] isKindOfClass:[NSNumber class]] || ![t isKindOfClass:[NSString class]] || ![e isKindOfClass:[NSString class]] ||
+    // Pages saved before the last improvement are read again.
+    if (![p[@"v"] isEqual:@8] || ![p[@"angle"] isKindOfClass:[NSNumber class]] || ![t isKindOfClass:[NSString class]] || ![e isKindOfClass:[NSString class]] ||
         ![d isKindOfClass:[NSData class]] || d.length % sizeof(VQWord)) return nil;
     const VQWord *w = d.bytes;
     for (NSUInteger i = 0; i < d.length / sizeof(VQWord); i++)

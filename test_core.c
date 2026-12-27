@@ -111,6 +111,20 @@ int main(void){
   // single column of overlapping lines, given shuffled, one line in two pieces
   {double L[8][4];int o[8],src[8]={3,0,6,1,5,2,4,7};for(int i=0;i<7;i++){int r=src[i];L[i][0]=10;L[i][2]=290;L[i][1]=500-r*18;L[i][3]=L[i][1]+20;}
    L[7][0]=10;L[7][2]=100;L[7][1]=501;L[7][3]=520;L[1][0]=120;vq_reading_order((const double(*)[4])L,8,1,o);int e[8]={1,7,3,5,0,6,4,2};CK(!memcmp(o,e,sizeof e));}
+  // newspaper: a headline over columns 1 and 2, columns that nearly touch, column 3 with a headline half way
+  {double L[33][4];int o[33],k=0,e[33],m=0;
+   #define LINE(a,b,y) (L[k][0]=a,L[k][2]=b,L[k][1]=y,L[k++][3]=(y)+10)
+   for(int i=0;i<10;i++){LINE(201,300,500-i*13);LINE(100,199,503-i*13);LINE(0,98,520-i*13-(i>4)*20);}
+   LINE(100,300,520);LINE(2,97,452);LINE(100,300,360);
+   e[m++]=30;for(int i=0;i<10;i++)e[m++]=3*i;for(int i=0;i<10;i++)e[m++]=3*i+1;e[m++]=32;for(int i=0;i<5;i++)e[m++]=3*i+2;e[m++]=31;for(int i=5;i<10;i++)e[m++]=3*i+2;
+   vq_reading_order((const double(*)[4])L,33,1,o);CK(!memcmp(o,e,sizeof e));}
+  // two columns; in the right one something is printed over rows 4 to 10: found in two pieces, and row 7 only in part
+  {double L[40][4];int o[40],k=0,e[40],m=0,left[15];
+   for(int i=0;i<15;i++){int y=500-i*13;
+    if(i<4||i>10)LINE(120,300,y);else{int x=180+(i%3)*20;if(i!=7)LINE(x+6,300,y);LINE(120,x,y+2);}
+    left[i]=k;LINE(0,112,y);}
+   for(int i=0,j=0;j<k;j++){if(j==left[i])i++;else e[m++]=j;}for(int i=0;i<15;i++)e[m++]=left[i];
+   vq_reading_order((const double(*)[4])L,k,1,o);CK(m==k&&!memcmp(o,e,(size_t)k*sizeof(int)));}
   {double l[4]={0,0,100,10},s[4];vq_slice(l,10,0,3,1,s);CK(s[0]==70&&s[2]==100);vq_slice(l,10,0,3,0,s);CK(s[0]==0&&s[2]==30);}
   {VQWord w[3]={{0,0,10,10,0,1,0,0},{20,0,30,10,2,1,0,0},{0,20,10,30,4,1,1,0}};double d;CK(vq_nearest_word(w,3,25,5,&d)==1&&d==0);CK(vq_nearest_word(w,3,13,4,&d)==0&&d==3);CK(vq_nearest_word(w,3,5,19,&d)==2);CK(vq_nearest_word(w,0,5,19,&d)==-1);}
   {const char*s="level\tpage_num\tx\n1\t1\t0\t0\t0\t0\t0\t0\t9\t9\t-1\t\n4\t1\t1\t1\t1\t0\t5\t6\t7\t8\t-1\t\n5\t1\t1\t1\t1\t1\t5\t6\t7\t8\t96.55\tab\n5\t1\t1\t1\t1\t2\t5\t6\t7\t8\t20\t \n5\t1\t1\t1\t1\t3\t1\t2\t3\t4\t50.1\tc";

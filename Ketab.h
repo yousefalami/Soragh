@@ -17,5 +17,7 @@ KetabLine *VQKetabRead(const uint8_t *gray, int w, int h, const double topLeft[2
 // What the model gets to see: 48 rows of *stride numbers, ink 1, paper 0, of which *used are filled. For making training lines.
 NSData *VQKetabPicture(const uint8_t *gray, int w, int h, const double topLeft[2], const double topRight[2], const double bottomLeft[2], int *used, int *stride);
 
-BOOL VQKetabSelfTest(void);                            // may crash on some Macs, so run it in a process of its own
+BOOL VQKetabSelfTest(void);
+int VQKetabServe(int in, int out);                     // the helper process that runs the model, see Ketab.m
+long VQKetabLost(void);                                // lines not read so far because the helper failed: such a page is worth another try
 BOOL VQKetabCompile(NSURL *package, NSURL *compiled, NSError **error);   // for build.sh
