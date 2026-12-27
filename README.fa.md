@@ -40,8 +40,7 @@
 
 1. Vision اپل سطرها را پیدا می‌کند و می‌خواند.
 2. [Ketab OCR](https://github.com/iw4p/ketab-ocr)، مدلی برای فارسی چاپی که همراه سراغ است، هر سطر را می‌خواند.
-3. اگر Tesseract را از قبل داشته باشید، آن هم صفحه را می‌خواند. لازم نیست نصبش کنید: بدون آن در سنجش زیر ۲٫۰٪ حروف اشتباه
-   است و با آن ۱٫۹٪.
+3. [Tesseract](https://github.com/tesseract-ocr/tesseract) هم که همراه سراغ است، صفحه را می‌خواند.
 
 متن Ketab پایه است. هر جا Ketab مطمئن نباشد و دو تای دیگر هم‌نظر باشند، آن را اصلاح می‌کنند.
 
@@ -99,5 +98,7 @@ open Soragh.app
 [MIT](LICENSE) © 2026 [Yousef Alami](https://github.com/yousefalami)
 
 مدل پوشهٔ `Ketab/` کار نیما اکبرزاده ([@iw4p](https://github.com/iw4p)) و با مجوز [Apache 2.0](Ketab/LICENSE) است.
+برنامهٔ آماده [Tesseract](https://github.com/tesseract-ocr/tesseract) (Apache 2.0) و [Leptonica](https://github.com/DanBloomberg/leptonica) (BSD) را هم
+در خود دارد؛ [توضیح بیشتر](Tesseract/README.md).
 
 </div>

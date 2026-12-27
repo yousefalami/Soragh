@@ -40,6 +40,12 @@ for W in 128 256 384 512 768 1024 1280 1600; do   # one model for each width in 
         ln -sf ../../Ketab-128.mlmodelc/weights/weight.bin "$M/weights/weight.bin"
     fi
 done
+if [ -x Tesseract/out/tesseract ]; then   # made by Tesseract/make.sh
+    mkdir "$APP/Contents/Helpers" "$APP/Contents/Resources/tessdata"
+    cp Tesseract/out/tesseract "$APP/Contents/Helpers/"
+    cp Tesseract/out/fas.traineddata "$APP/Contents/Resources/tessdata/"
+    cp Tesseract/out/LICENSE-*.txt "$APP/Contents/Resources/"
+else echo "Without Tesseract. Tesseract/make.sh makes it."; fi
 codesign --force --sign - "$APP"
 
 rm -rf Soragh.app

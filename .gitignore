@@ -16,3 +16,4 @@ CLAUDE.local.md
 .ipynb_checkpoints/
 .DS_Store
 release/out/
+Tesseract/out/

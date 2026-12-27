@@ -40,8 +40,7 @@ others. Soragh therefore reads each page more than once and compares the results
 
 1. Apple's Vision finds the lines and reads them.
 2. [Ketab OCR](https://github.com/iw4p/ketab-ocr), a model for printed Persian that comes with Soragh, reads each line.
-3. Tesseract reads the page too, if you happen to have it (`brew install tesseract tesseract-lang`). You don't need it: without it
-   2.0% of the letters below are wrong instead of 1.9%.
+3. [Tesseract](https://github.com/tesseract-ocr/tesseract), which comes with Soragh too, reads the page.
 
 Ketab's reading is the base. Where it is unsure and the other two agree, they correct it.
 
@@ -73,6 +72,9 @@ bash build.sh
 ```bash
 open Soragh.app
 ```
+
+Run `bash Tesseract/make.sh` once before that if you want Tesseract inside the app (needs `cmake`, takes a few minutes).
+Without it Soragh uses an installed one, or none.
 
 `bash build.sh universal` builds for both Intel and Apple Silicon. The app is set to run on macOS 11 or later. It is
 used on an Intel Mac with macOS 26; on Apple Silicon, reading a page was tested on virtual Macs with macOS 15 and 26. **OCR > OCR Status** shows what your Mac can read.
@@ -112,3 +114,5 @@ Logic that needs no Apple framework belongs in `core.c`, with a test in `test_co
 [MIT](LICENSE) © 2026 [Yousef Alami](https://github.com/yousefalami)
 
 The model in `Ketab/` is by Nima Akbarzadeh ([@iw4p](https://github.com/iw4p)), under the [Apache License 2.0](Ketab/LICENSE).
+The finished app also contains [Tesseract](https://github.com/tesseract-ocr/tesseract) (Apache License 2.0) and
+[Leptonica](https://github.com/DanBloomberg/leptonica) (BSD 2-Clause); see [Tesseract/README.md](Tesseract/README.md).

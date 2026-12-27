@@ -23,7 +23,9 @@ key() { security find-generic-password -s "Soragh update key" -w; }
 if ! grep -qF "\"$(key | "$WORK/sign" public)\"" release/key.h; then echo "The key in the keychain is not the one in release/key.h"; exit 1; fi
 
 # Built in a folder of its own, so an open Soragh.app stays as it is.
-mkdir "$WORK/source"
+if [ ! -x Tesseract/out/tesseract ]; then echo "Run Tesseract/make.sh first"; exit 1; fi
+mkdir -p "$WORK/source/Tesseract"
+cp -R Tesseract/out "$WORK/source/Tesseract/out"
 git ls-files -z --cached --others --exclude-standard | xargs -0 tar cf - | tar xf - -C "$WORK/source"
 bash "$WORK/source/build.sh" universal
 APP="$WORK/source/Soragh.app"

@@ -1026,7 +1026,7 @@ static NSString *const Reading = @"Reading text…";
     }
     if (!VQOCRAvailable()) {
         Tell(@"This Mac can't read Persian or Arabic text yet",
-             [@"Soragh needs macOS 13 or later for this. On older ones it can use Tesseract, if that is installed.\n\n" stringByAppendingString:VQOCRReport()]);
+             [@"Something in this copy of Soragh is missing. Please download it again.\n\n" stringByAppendingString:VQOCRReport()]);
         return;
     }
     _ocrAll = YES;

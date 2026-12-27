@@ -311,14 +311,18 @@ static OCRPage *RecognizeWithVision(PDFPage *page, Helpers helpers, NSError **er
 
 #pragma mark - Tesseract
 
-static NSString *TesseractPath(void) {
+// The one inside Soragh (Tesseract/make.sh): Persian only, reads BMP pictures only.
+static NSString *OwnTesseract(void) {
+    NSString *p = [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"Contents/Helpers/tesseract"];
+    return [[NSFileManager defaultManager] isExecutableFileAtPath:p] ? p : nil;
+}
+static NSString *InstalledTesseract(void) {
     for (NSString *p in @[ @"/usr/local/bin/tesseract", @"/opt/homebrew/bin/tesseract", @"/opt/local/bin/tesseract" ])
         if ([[NSFileManager defaultManager] isExecutableFileAtPath:p]) return p;
     return nil;
 }
 
-static NSData *RunTesseract(NSArray<NSString *> *arguments) {
-    NSString *path = TesseractPath();
+static NSData *Run(NSString *path, NSArray<NSString *> *arguments) {
     if (!path) return nil;
     NSTask *task = [[NSTask alloc] init];
     task.executableURL = [NSURL fileURLWithPath:path];
@@ -330,23 +334,32 @@ static NSData *RunTesseract(NSArray<NSString *> *arguments) {
     if (![task launchAndReturnError:NULL]) return nil;
     NSData *data = [output.fileHandleForReading readDataToEndOfFile];
     [task waitUntilExit];
-    return task.terminationStatus == 0 ? data : nil;
+    return task.terminationReason == NSTaskTerminationReasonExit && task.terminationStatus == 0 ? data : nil;
 }
 
-static NSArray<NSString *> *TesseractSupported(void) {
-    NSData *d = RunTesseract(@[ @"--list-langs" ]);
+static NSArray<NSString *> *InstalledLanguages(void) {
+    NSData *d = Run(InstalledTesseract(), @[ @"--list-langs" ]);
     NSString *s = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
     return [s componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] ?: @[];
 }
+static BOOL TesseractReadsPersian(void) { return OwnTesseract() || [InstalledLanguages() containsObject:@"fas"]; }
 
-// Persian if installed, otherwise Arabic. Override:
+// Persian. Other languages need an installed Tesseract:
 //   defaults write io.github.yousefalami.soragh TesseractLanguages fas+eng
 static NSString *TesseractLanguages(void) {
     NSString *want = [[NSUserDefaults standardUserDefaults] stringForKey:@"TesseractLanguages"];
-    if (want.length) return want;
-    NSArray<NSString *> *have = TesseractSupported();
+    if (want.length && ([want isEqual:@"fas"] || InstalledTesseract())) return want;
+    if (OwnTesseract()) return @"fas";
+    NSArray<NSString *> *have = InstalledLanguages();
     if ([have containsObject:@"fas"]) return @"fas";
     return [have containsObject:@"ara"] ? @"ara" : nil;
+}
+
+static NSData *RunTesseract(NSString *picture, NSString *languages) {
+    NSArray<NSString *> *a = @[ picture, @"stdout", @"-l", languages, @"--psm", @"3", @"--dpi", @"300", @"-c", @"tessedit_create_tsv=1" ];
+    if (OwnTesseract() && [languages isEqual:@"fas"])
+        return Run(OwnTesseract(), [a arrayByAddingObjectsFromArray:@[ @"--tessdata-dir", [[NSBundle mainBundle].resourcePath stringByAppendingPathComponent:@"tessdata"] ]]);
+    return Run(InstalledTesseract(), a);
 }
 
 // Tesseract needs upright text. Vision tells the direction, even from a small picture.
@@ -360,15 +373,15 @@ static int TextAngle(PDFPage *page) {
 }
 
 static NSArray<Piece *> *TesseractPieces(PDFPage *page, int angle, CGImageRef image, NSString *languages, NSError **error) {
-    NSString *name = [NSString stringWithFormat:@"soragh-%@.png", [NSUUID UUID].UUIDString];
+    NSString *name = [NSString stringWithFormat:@"soragh-%@.bmp", [NSUUID UUID].UUIDString];
     NSString *file = [NSTemporaryDirectory() stringByAppendingPathComponent:name];
     NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
-    NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
-    if (![png writeToFile:file atomically:NO]) {
+    NSData *bmp = [rep representationUsingType:NSBitmapImageFileTypeBMP properties:@{}];
+    if (![bmp writeToFile:file atomically:NO]) {
         if (error) *error = Problem(@"Couldn't write a temporary picture.");
         return nil;
     }
-    NSData *tsv = RunTesseract(@[ file, @"stdout", @"-l", languages, @"--psm", @"3", @"--dpi", @"300", @"tsv" ]);
+    NSData *tsv = RunTesseract(file, languages);
     [[NSFileManager defaultManager] removeItemAtPath:file error:NULL];
     if (!tsv) {
         if (error) *error = Problem(@"Tesseract failed on this page.");
@@ -395,7 +408,7 @@ static NSArray<Piece *> *TesseractPieces(PDFPage *page, int angle, CGImageRef im
 static OCRPage *RecognizeWithTesseract(PDFPage *page, NSError **error) {
     NSString *languages = TesseractLanguages();
     if (!languages) {
-        if (error) *error = Problem(@"Tesseract or its Persian data isn't installed. In Terminal: brew install tesseract tesseract-lang");
+        if (error) *error = Problem(@"This copy of Soragh was built without Tesseract. In Terminal: brew install tesseract tesseract-lang");
         return nil;
     }
     int angle = TextAngle(page);
@@ -513,7 +526,7 @@ static NSArray<Piece *> *Compare(NSArray<Piece *> *pieces, NSArray<VNRecognizedT
     NSRect up = VQUprightCrop(page, angle);
     if (helpers & HelperTesseract)   // meanwhile this thread leaves the page alone
         dispatch_group_async(group, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            if ([TesseractSupported() containsObject:@"fas"]) second = TesseractPieces(page, angle, image, @"fas", NULL);
+            if (TesseractReadsPersian()) second = TesseractPieces(page, angle, image, @"fas", NULL);
         });
 
     NSMutableDictionary<NSNumber *, KetabLine *> *reads = [NSMutableDictionary dictionary];
@@ -624,10 +637,12 @@ NSString *VQOCRReport(void) {
     [s appendFormat:@"Vision text revisions: %@\n", [rev componentsJoinedByString:@", "]];
     [s appendFormat:@"Vision languages: %@\n", [VisionSupported() componentsJoinedByString:@", "]];
     [s appendFormat:@"Vision reads Arabic script: %@\n", VisionReadsArabic() ? @"yes" : @"NO"];
-    [s appendFormat:@"Tesseract: %@\n", TesseractPath() ?: @"not installed"];
-    if (TesseractPath()) [s appendFormat:@"Tesseract language in use: %@\n", TesseractLanguages() ?: @"none (fas is missing)"];
+    NSString *languages = TesseractLanguages();
+    BOOL own = OwnTesseract() && [languages isEqual:@"fas"];
+    [s appendFormat:@"Tesseract: %@\n", own ? @"comes with Soragh" : InstalledTesseract() ?: @"none"];
+    if (own || InstalledTesseract()) [s appendFormat:@"Tesseract language in use: %@\n", languages ?: @"none (fas is missing)"];
     [s appendFormat:@"Ketab: %@\n", VQKetabStatus()];
-    BOOL tesseract = [TesseractSupported() containsObject:@"fas"];
+    BOOL tesseract = TesseractReadsPersian();
     NSString *automatic = !VisionReadsArabic() ? (TesseractLanguages() ? @"Tesseract" : @"none")
         : VQKetabWorks() ? (tesseract ? @"Ketab, checked against Vision and Tesseract" : @"Ketab, on the lines Vision finds")
         : tesseract ? @"Vision, Persian letters corrected with Tesseract" : @"Vision";
