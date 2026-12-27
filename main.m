@@ -4,6 +4,7 @@
 #import <PDFKit/PDFKit.h>
 #import "OCR.h"
 #import "Ketab.h"
+#import "Update.h"
 
 #pragma mark - Helpers
 
@@ -1025,7 +1026,7 @@ static NSString *const Reading = @"Reading text…";
     }
     if (!VQOCRAvailable()) {
         Tell(@"This Mac can't read Persian or Arabic text yet",
-             [@"Install Tesseract in Terminal:\nbrew install tesseract tesseract-lang\n\n" stringByAppendingString:VQOCRReport()]);
+             [@"Soragh needs macOS 13 or later for this. On older ones it can use Tesseract, if that is installed.\n\n" stringByAppendingString:VQOCRReport()]);
         return;
     }
     _ocrAll = YES;
@@ -1483,6 +1484,35 @@ static NSString *const Reading = @"Reading text…";
     p.allowsMultipleSelection = YES;
     if ([p runModal] == NSModalResponseOK) for (NSURL *u in p.URLs) [self openURL:u];
 }
+- (void)showAbout:(id)sender {
+    NSMutableAttributedString *s = [[NSMutableAttributedString alloc] init];
+    NSMutableParagraphStyle *middle = [[NSMutableParagraphStyle alloc] init];
+    middle.alignment = NSTextAlignmentCenter;
+    NSDictionary *plain = @{ NSFontAttributeName : [NSFont systemFontOfSize:11], NSForegroundColorAttributeName : [NSColor labelColor], NSParagraphStyleAttributeName : middle };
+    void (^add)(NSString *, NSString *) = ^(NSString *text, NSString *link) {
+        NSMutableDictionary *a = [plain mutableCopy];
+        if (link) a[NSLinkAttributeName] = [NSURL URLWithString:link];
+        [s appendAttributedString:[[NSAttributedString alloc] initWithString:text attributes:a]];
+    };
+    add(@"Reads scanned Persian and Arabic books on your Mac.\n\nMade by ", nil);
+    add(@"Yousef Alami", VQAuthorPage);
+    add(@"\nFree and open source, ", nil);
+    add(@"on GitHub", VQProjectPage);
+    add(@"\n\nPersian model: ", nil);
+    add(@"Ketab OCR", @"https://github.com/iw4p/ketab-ocr");
+    add(@" by Nima Akbarzadeh, Apache License 2.0", nil);
+    [NSApp orderFrontStandardAboutPanelWithOptions:@{ NSAboutPanelOptionCredits : s }];
+}
+- (void)openProjectPage:(id)sender { [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:VQProjectPage]]; }
+- (void)openAuthorPage:(id)sender { [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:VQAuthorPage]]; }
+- (void)openReleases:(id)sender { [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:[VQProjectPage stringByAppendingString:@"/releases"]]]; }
+- (void)reportProblem:(id)sender { [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:[VQProjectPage stringByAppendingString:@"/issues/new"]]]; }
+- (void)checkForUpdates:(id)sender { VQUpdateCheckNow(); }
+- (void)toggleUpdates:(id)sender { VQUpdateSetAutomatic(!VQUpdateAutomatic()); }
+- (BOOL)validateMenuItem:(NSMenuItem *)i {
+    if (i.action == @selector(toggleUpdates:)) i.state = VQUpdateAutomatic();
+    return YES;
+}
 - (void)showOCRStatus:(id)sender { Tell(@"OCR on this Mac", VQOCRReport()); }
 - (void)openRecent:(NSMenuItem *)i { [self openURL:i.representedObject]; }
 - (void)menuNeedsUpdate:(NSMenu *)m {
@@ -1499,8 +1529,10 @@ static NSString *const Reading = @"Reading text…";
 - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls { for (NSURL *u in urls) if (u.isFileURL) [self openURL:u]; }
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
     [NSApp activateIgnoringOtherApps:YES];
+    VQUpdateStart();
     if (!self.docs.count) [self openPDF:nil];
 }
+- (void)applicationWillTerminate:(NSNotification *)n { VQUpdateWillQuit(); }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
     if (!visible && !self.docs.count) [self openPDF:nil];
     return YES;
@@ -1531,7 +1563,9 @@ static NSMenuItem *Add(NSMenu *m, NSString *title, SEL action, NSString *key, NS
     const NSEventModifierFlags Shift = NSEventModifierFlagShift;
     NSMenu *bar = [[NSMenu alloc] init], *m;
     m = AddMenu(bar, @"Soragh");
-    Add(m, @"About Soragh", @selector(orderFrontStandardAboutPanel:), @"", 0);
+    Add(m, @"About Soragh", @selector(showAbout:), @"", 0).target = self;
+    Add(m, @"Check for Updates…", @selector(checkForUpdates:), @"", 0).target = self;
+    Add(m, @"Check for Updates Automatically", @selector(toggleUpdates:), @"", 0).target = self;
     [m addItem:[NSMenuItem separatorItem]];
     Add(m, @"Hide Soragh", @selector(hide:), @"h", 0);
     Add(m, @"Quit Soragh", @selector(terminate:), @"q", 0);
@@ -1605,6 +1639,14 @@ static NSMenuItem *Add(NSMenu *m, NSString *title, SEL action, NSString *key, NS
     m = AddMenu(bar, @"Window");
     Add(m, @"Minimize", @selector(performMiniaturize:), @"m", 0);
     NSApp.windowsMenu = m;
+
+    m = AddMenu(bar, @"Help");
+    Add(m, @"Soragh on GitHub", @selector(openProjectPage:), @"", 0).target = self;
+    Add(m, @"What's New", @selector(openReleases:), @"", 0).target = self;
+    Add(m, @"Report a Problem…", @selector(reportProblem:), @"", 0).target = self;
+    [m addItem:[NSMenuItem separatorItem]];
+    Add(m, @"Yousef Alami on GitHub", @selector(openAuthorPage:), @"", 0).target = self;
+    NSApp.helpMenu = m;
     NSApp.mainMenu = bar;
 }
 @end
@@ -1626,8 +1668,9 @@ static int CommandLine(NSArray<NSString *> *a) {
     OCREngine engine = [last isEqualToString:@"vision"] ? OCREngineVision
                      : [last isEqualToString:@"ketab"] ? OCREngineKetab
                      : [last isEqualToString:@"tesseract"] ? OCREngineTesseract : OCREngineAuto;
-    if ([c isEqualToString:@"--ketab-serve"]) return VQKetabServe(STDIN_FILENO, out);
-    if ([c isEqualToString:@"--ketab-test"]) return VQKetabSelfTest() ? 0 : 1;
+    if ([c isEqualToString:@"--version"]) { Print([[NSBundle mainBundle].infoDictionary[@"CFBundleShortVersionString"] stringByAppendingString:@"\n"]); return 0; }
+    if ([c isEqualToString:@"--ketab-serve"]) return VQKetabServe(STDIN_FILENO, out, a.count > 2 ? a[2].intValue : 0);
+    if ([c isEqualToString:@"--ketab-test"]) return VQKetabFindMode(^(NSString *s) { Print([s stringByAppendingString:@"\n"]); }) < 0;
     if ([c isEqualToString:@"--compile-model"] && a.count == 4) {   // for build.sh: Xcode's compiler isn't in the command line tools
         NSError *e = nil;
         if (VQKetabCompile([NSURL fileURLWithPath:a[2]], [NSURL fileURLWithPath:a[3]], &e)) return 0;

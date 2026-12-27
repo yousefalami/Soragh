@@ -7,12 +7,13 @@
 	<key>CFBundleExecutable</key><string>Soragh</string>
 	<key>CFBundleIdentifier</key><string>io.github.yousefalami.soragh</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
-	<key>CFBundleShortVersionString</key><string>0.2</string>
-	<key>CFBundleVersion</key><string>2</string>
+	<key>CFBundleIconFile</key><string>Soragh</string>
+	<key>CFBundleShortVersionString</key><string>0.3.1</string>
+	<key>CFBundleVersion</key><string>4</string>
 	<key>LSMinimumSystemVersion</key><string>11.0</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSPrincipalClass</key><string>NSApplication</string>
-	<key>NSHumanReadableCopyright</key><string>Yousef Alami - github.com/yousefalami</string>
+	<key>NSHumanReadableCopyright</key><string>© 2026 Yousef Alami. MIT License.</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>

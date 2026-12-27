@@ -1,0 +1,24 @@
+سراغ (Soragh)
+
+نصب
+۱. نماد Soragh را روی پوشهٔ Applications بکشید.
+۲. از پوشهٔ Applications سراغ را باز کنید. مک می‌گوید نمی‌تواند آن را بررسی کند. Done را بزنید.
+   (سراغ نزد اپل ثبت نشده است، چون ثبت سالی ۹۹ دلار هزینه دارد.)
+۳. System Settings را باز کنید، به Privacy & Security بروید، پایین صفحه کنار نام Soragh دکمهٔ Open Anyway را بزنید
+   و رمز مک را وارد کنید. این کار فقط یک بار لازم است.
+
+نصب چیز دیگری لازم نیست. نسخه‌های بعدی را خود سراغ پیدا می‌کند و بعد از پرسیدن از شما نصب می‌کند.
+برای خواندن متن فارسی macOS 13 یا بالاتر لازم است.
+
+
+Install
+1. Drag Soragh to the Applications folder.
+2. Open Soragh from Applications. macOS says it can't check it. Press Done.
+   (Soragh is not registered with Apple, which costs 99 dollars a year.)
+3. Open System Settings > Privacy & Security, scroll down, press Open Anyway next to Soragh and enter your
+   password. This is needed once.
+
+Nothing else needs to be installed. Soragh finds later versions itself and asks before it installs them.
+Reading Persian needs macOS 13 or later.
+
+https://github.com/yousefalami/Soragh

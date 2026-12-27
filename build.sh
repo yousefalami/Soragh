@@ -25,12 +25,21 @@ APP="$WORK/Soragh.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp Info.plist "$APP/Contents/Info.plist"
 clang "${ARCHS[@]}" -mmacosx-version-min=11.0 -O2 -fobjc-arc -Wall -Wno-deprecated-declarations \
-    main.m OCR.m Ketab.m core.c -framework Cocoa -framework PDFKit -framework Vision -framework CoreText \
-    -framework CoreML -framework Metal \
+    main.m OCR.m Ketab.m Update.m core.c -framework Cocoa -framework PDFKit -framework Vision -framework CoreText \
+    -framework CoreML -framework Metal -framework Security \
     -o "$APP/Contents/MacOS/Soragh"
+cp icon/Soragh.icns "$APP/Contents/Resources/Soragh.icns"
 cp Ketab/alphabet.json "$APP/Contents/Resources/Ketab.json"
 cp Ketab/LICENSE "$APP/Contents/Resources/Ketab-LICENSE.txt"
-"$APP/Contents/MacOS/Soragh" --compile-model "$PWD/Ketab/Ketab.mlpackage" "$APP/Contents/Resources/Ketab.mlmodelc"
+for W in 128 256 384 512 768 1024 1280 1600; do   # one model for each width in Ketab.m, all with the same weights
+    python3 -I Ketab/fixed.py Ketab/Ketab.mlpackage "$WORK/$W.mlpackage" $W
+    M="$APP/Contents/Resources/Ketab-$W.mlmodelc"
+    "$APP/Contents/MacOS/Soragh" --compile-model "$WORK/$W.mlpackage" "$M"
+    if [ $W != 128 ]; then
+        cmp "$M/weights/weight.bin" "$APP/Contents/Resources/Ketab-128.mlmodelc/weights/weight.bin"
+        ln -sf ../../Ketab-128.mlmodelc/weights/weight.bin "$M/weights/weight.bin"
+    fi
+done
 codesign --force --sign - "$APP"
 
 rm -rf Soragh.app

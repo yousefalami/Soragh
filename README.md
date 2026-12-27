@@ -1,13 +1,25 @@
+<img src="icon/Soragh.png" width="128" alt="">
+
 # Soragh
 
 [فارسی](README.fa.md)
 
 A small native macOS PDF reader for scanned Persian and Arabic books. It recognizes the text on your Mac, so you can
-select, copy and search pages that are only pictures. Soragh itself makes no network connections.
+select, copy and search pages that are only pictures. Your books never leave your Mac. The only thing Soragh
+asks the network for is a new version of itself, and you can turn that off.
 
 The name is Persian: سراغ (*so-rāgh*) is a trace, and what you ask for when you look for something.
 
-> **Experimental.** Version 0.2 is young and lightly tested. Keep a copy of PDFs that matter to you.
+> **Experimental.** Version 0.3 is young and lightly tested. Keep a copy of PDFs that matter to you.
+
+## Install
+
+1. Download [Soragh.dmg](https://github.com/yousefalami/Soragh/releases/latest/download/Soragh.dmg), open it and drag Soragh to Applications.
+2. Open Soragh. macOS says it can't check it, because Soragh is not registered with Apple (that costs 99 dollars a year). Press **Done**.
+3. Open **System Settings > Privacy & Security**, scroll down and press **Open Anyway** next to Soragh. This is needed once.
+
+Everything is inside, nothing else needs to be installed. When there is a new version, Soragh asks, then downloads it, checks
+that it was signed with the author's key, and replaces itself. Turn that off with **Soragh > Check for Updates Automatically**.
 
 ## What it does
 
@@ -28,13 +40,10 @@ others. Soragh therefore reads each page more than once and compares the results
 
 1. Apple's Vision finds the lines and reads them.
 2. [Ketab OCR](https://github.com/iw4p/ketab-ocr), a model for printed Persian that comes with Soragh, reads each line.
-3. Tesseract reads the page too, if it is installed. It is optional and helps a little.
+3. Tesseract reads the page too, if you happen to have it (`brew install tesseract tesseract-lang`). You don't need it: without it
+   2.0% of the letters below are wrong instead of 1.9%.
 
 Ketab's reading is the base. Where it is unsure and the other two agree, they correct it.
-
-```bash
-brew install tesseract tesseract-lang
-```
 
 Measured on ten pages of one photographed book that were not used while writing Soragh, against text typed by eye
 (13786 letters):
@@ -55,7 +64,7 @@ A page takes about 10 to 30 seconds on a 2020 Intel MacBook Pro.
 
 ## Build
 
-There is no download yet. You need Apple's command line tools (`xcode-select --install`); full Xcode is not required.
+You need Apple's command line tools (`xcode-select --install`); full Xcode is not required.
 
 ```bash
 bash build.sh
@@ -65,8 +74,8 @@ bash build.sh
 open Soragh.app
 ```
 
-`bash build.sh universal` builds for both Intel and Apple Silicon. The app is set to run on macOS 11 or later, but it has
-only been tried on macOS 26 on an Intel Mac. **OCR > OCR Status** shows what your Mac can read.
+`bash build.sh universal` builds for both Intel and Apple Silicon. The app is set to run on macOS 11 or later. It is
+used on an Intel Mac with macOS 26; on Apple Silicon, reading a page was tested on virtual Macs with macOS 15 and 26. **OCR > OCR Status** shows what your Mac can read.
 
 ## Command line
 
@@ -78,6 +87,9 @@ Soragh.app/Contents/MacOS/Soragh --embed book.pdf out.pdf [first last] [vision|k
 
 ## Privacy
 
+Pages are read on your Mac and sent nowhere. Once a day Soragh asks GitHub for the number of the newest version, without anything
+about you or your books; GitHub sees your IP address, as with any page you open there.
+
 Recognized text is saved unencrypted in `~/Library/Application Support/Soragh/OCR`, so a page is read only once.
 **OCR > Delete Recognized Text** removes it for the open PDF. Text from a PDF that needs a password is never saved there.
 
@@ -87,7 +99,7 @@ Recognized text is saved unencrypted in `~/Library/Application Support/Soragh/OC
 - An exported searchable PDF loses links, and its annotations become plain drawing. Sideways pages come out upright
 - Recognize All Pages skips pages that are already done; use Recognize This Page after changing engines
 - In an exported PDF, half-spaces come back as spaces when you copy or search
-- Ketab needs a Mac with Metal. It runs in a separate process, so a crash in it does not close Soragh. Soragh tests it once and does without it if it fails
+- Ketab needs macOS 13 or later. It runs in a separate process, so a crash in it does not close Soragh. Soragh tests it once and does without it if it fails
 - The interface is in English only
 
 ## Contributing
