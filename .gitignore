@@ -1,0 +1,17 @@
+# Built
+*.app/
+__pycache__/
+*.pyc
+
+# Books, test pages, fonts, training data and trained models
+*.pdf
+*.zip
+*.safetensors
+train/private/
+
+# Local notes and tools
+CLAUDE.md
+CLAUDE.local.md
+.claude/
+.ipynb_checkpoints/
+.DS_Store

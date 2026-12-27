@@ -1,0 +1,21 @@
+name: Build
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test the core with sanitizers
+        run: |
+          clang -std=c11 -Wall -Wextra -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all core.c test_core.c -lm -o /tmp/test_core
+          /tmp/test_core
+  app:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash build.sh universal
+      - run: ./Soragh.app/Contents/MacOS/Soragh --ocr-info
