@@ -26,6 +26,15 @@ long vq_find(const uint32_t *t, long n, const uint32_t *q, long m, long from);
 long vq_find_loose(const uint32_t *t, long n, const uint32_t *q, long m, long from, long *end);
 // The same for text with the right letters, neither of them loosened: only the spaces are optional.
 long vq_find_spaced(const uint32_t *t, long n, const uint32_t *q, long m, long from, long *end);
+// The same for words spelled a little differently, as OCR leaves them. A match starts with a word. Letters that differ only
+// in their dots or strokes (be and te, re and ze) count half; short words may differ less than long ones.
+long vq_find_similar(const uint32_t *t, long n, const uint32_t *q, long m, long from, long *end);
+
+// Searching for several words: where each of them (term 0, 1, ...) was found in t.
+typedef struct { long from, to; int term; } VQPlace;
+// Puts the places in order and finds passages of at most `words` words that have all the terms. out gets the first and last
+// place of each, at most `room`; passages don't overlap. Returns how many. terms: at most 32.
+long vq_near(const uint32_t *t, long n, VQPlace *place, long count, int terms, long words, long (*out)[2], long room);
 
 // Finds the text block of a grayscale page (0 = black, 255 = white, top row first).
 // box = {x0, y0, x1, y1}, x1/y1 exclusive. Returns 1 when a block was found.

@@ -120,9 +120,58 @@ static uint32_t CodePoint(NSString *s, NSUInteger i, uint32_t *len) {
 @property NSInteger page;
 @property NSRange range;
 @property BOOL ocr;   // range is in the recognized text, not in the PDF's own
-@property (copy) NSString *text;
+@property (copy) NSArray<NSValue *> *parts;   // the words that were found, same text as range
+@property (copy) NSString *text;              // what stands around it
+@property (copy) NSArray<NSValue *> *marks;   // parts, in text
 @end
 @implementation Hit
+@end
+
+typedef NS_ENUM(NSInteger, SearchMode) { SearchPhrase, SearchNear, SearchPage, SearchAny };   // order of the menu
+
+@interface Query : NSObject {
+@public
+    SearchMode mode;
+    BOOL whole, similar;
+    // The words to look for. OCR writes a space, or nothing, where the page has a half-space, so there half-spaces count
+    // as spaces. An Arabic-only model has no pe, che, zhe and gaf.
+    NSArray<Folded *> *terms, *ocrTerms, *arabicTerms;
+}
+- (instancetype)initWithString:(NSString *)s mode:(SearchMode)m whole:(BOOL)w similar:(BOOL)l;   // nil without a letter
+@end
+@implementation Query
+- (instancetype)initWithString:(NSString *)s mode:(SearchMode)m whole:(BOOL)w similar:(BOOL)l {
+    if (!(self = [super init])) return nil;
+    mode = m;
+    whole = w;
+    similar = l;
+    NSMutableArray<NSString *> *words = [NSMutableArray array];
+    if (mode == SearchPhrase) {
+        [words addObject:s];
+    } else {   // "several words" in quotation marks stay together
+        NSArray *pieces = [s componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"\"\u201C\u201D\u201E\u00AB\u00BB"]];
+        for (NSUInteger i = 0; i < pieces.count; i++) {
+            if (i % 2) [words addObject:pieces[i]];
+            else [words addObjectsFromArray:[pieces[i] componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]]];
+        }
+    }
+    NSMutableArray *a = [NSMutableArray array], *b = [NSMutableArray array], *c = [NSMutableArray array];
+    NSMutableSet<NSData *> *seen = [NSMutableSet set];
+    for (NSString *word in words) {
+        Folded *f = [[Folded alloc] initWithString:word];
+        if (![f count] || a.count == 32 || [seen containsObject:f->cps]) continue;
+        [seen addObject:f->cps];
+        [a addObject:f];
+        NSString *spaced = [word stringByReplacingOccurrencesOfString:@"\u200C" withString:@" "];
+        [b addObject:[[Folded alloc] initWithString:spaced]];
+        [c addObject:[[Folded alloc] initWithString:spaced]];
+        if (similar) [c.lastObject loosen];   // vq_find_loose wants the Persian letters
+    }
+    terms = a;
+    ocrTerms = b;
+    arabicTerms = c;
+    return a.count ? self : nil;
+}
 @end
 
 typedef struct { double l, r, t, b; int ok; } Margins;
@@ -193,8 +242,9 @@ static Margins Combine(const Margins *m, int n) {
 // touches the one on screen. It holds no window or view, so it can be released anywhere.
 @interface PageReader : NSObject
 - (instancetype)initWithURL:(NSURL *)url password:(NSString *)password;
-- (void)find:(NSString *)query wholeWords:(BOOL)whole token:(CancelToken *)token
-        done:(void (^)(NSArray<Hit *> *hits, NSInteger emptyPages, NSInteger pages))done;
+// On one page, or on all when page is -1. unread: pages without text that OCR has not read yet.
+- (void)find:(Query *)query page:(NSInteger)page token:(CancelToken *)token
+        done:(void (^)(NSArray<Hit *> *hits, NSIndexSet *unread))done;
 - (void)margins:(void (^)(Margins even, Margins odd))done;
 
 // OCR. Results are kept on disk, so a page is only ever read once. The text of a PDF that
@@ -208,6 +258,75 @@ static Margins Combine(const Margins *m, int n) {
 - (void)fileWasSaved;   // same pages, new modification date: keep the saved OCR
 - (void)forgetOCR;      // deletes this document's saved text
 @end
+
+static const NSUInteger MostHits = 5000;
+static const long NearWords = 12;   // "close together": within so many words
+
+static NSArray<Hit *> *FindOnPage(Query *q, Folded *f, NSString *s, NSInteger page, BOOL ocr, BOOL arabic) {
+    long n = [f count];
+    const uint32_t *t = f->cps.bytes, *a = f->starts.bytes, *b = f->ends.bytes;
+    NSArray<Folded *> *terms = arabic ? q->arabicTerms : ocr ? q->ocrTerms : q->terms;
+    NSMutableData *found = [NSMutableData data];
+    for (NSUInteger k = 0; k < terms.count; k++) {
+        const uint32_t *w = terms[k]->cps.bytes;
+        long m = [terms[k] count], before = (long)found.length;
+        for (long p = -1, e = 0;;) {
+            if (q->similar) p = vq_find_similar(t, n, w, m, p + 1, &e);
+            else if (arabic) p = vq_find_loose(t, n, w, m, p + 1, &e);
+            else if (ocr) p = vq_find_spaced(t, n, w, m, p + 1, &e);
+            else if ((p = vq_find(t, n, w, m, p + 1)) >= 0) e = p + m;
+            if (p < 0) break;
+            if (q->whole && ((p > 0 && IsWordChar(t[p - 1])) || (e < n && IsWordChar(t[e])))) continue;
+            VQPlace place = { p, e, (int)k };
+            [found appendBytes:&place length:sizeof place];
+        }
+        if ((long)found.length == before && q->mode != SearchAny) return @[];
+    }
+    VQPlace *place = found.mutableBytes;
+    long count = (long)(found.length / sizeof *place);
+    if (!count) return @[];
+
+    NSMutableArray<Hit *> *hits = [NSMutableArray array];
+    // One result from places x to y. It stands from the first letter to the last, or only at the first place.
+    void (^add)(long, long, BOOL) = ^(long x, long y, BOOL all) {
+        long p = place[x].from, e = place[x].to;
+        for (long k = x; all && k <= y; k++) e = MAX(e, place[k].to);
+        long from = p > 25 ? p - 25 : 0, to = e + 40 < n ? e + 40 : n;
+        if (from) while (from < p && t[from - 1] != ' ') from++;   // whole words only
+        if (to < n) while (to > e && t[to] != ' ') to--;
+        NSRange around = NSMakeRange(a[from], b[to - 1] - a[from]);
+        NSMutableArray *parts = [NSMutableArray array], *marks = [NSMutableArray array];
+        for (long k = x; k <= y; k++) {
+            NSRange r = NSMakeRange(a[place[k].from], b[place[k].to - 1] - a[place[k].from]);
+            [parts addObject:[NSValue valueWithRange:r]];
+            if (place[k].from >= from && place[k].to <= to) [marks addObject:[NSValue valueWithRange:NSMakeRange(r.location - around.location, r.length)]];
+        }
+        Hit *h = [[Hit alloc] init];
+        h.page = page;
+        h.ocr = ocr;
+        h.range = NSMakeRange(a[p], b[e - 1] - a[p]);
+        h.parts = parts;
+        h.marks = marks;
+        h.text = [[[s substringWithRange:around] componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] componentsJoinedByString:@" "];
+        [hits addObject:h];
+    };
+    NSMutableData *room = [NSMutableData dataWithLength:(NSUInteger)count * 2 * sizeof(long)];
+    long (*passage)[2] = room.mutableBytes;
+    long passages = vq_near(t, n, place, count, (int)terms.count, q->mode == SearchNear ? NearWords : LONG_MAX, passage, count);   // also sorts
+    if (q->mode == SearchNear) {
+        for (long k = 0; k < passages; k++) add(passage[k][0], passage[k][1], YES);
+    } else if (q->mode == SearchPage) {
+        add(0, count - 1, NO);
+    } else {
+        long end = 0;
+        for (long k = 0; k < count; k++) {   // a word inside another one that was found is no result of its own
+            if (k && place[k].to <= end) continue;
+            add(k, k, YES);
+            end = place[k].to;
+        }
+    }
+    return hits;
+}
 
 @implementation PageReader {
     NSURL *_url;
@@ -353,48 +472,26 @@ static Margins Combine(const Margins *m, int n) {
     return _textDoc;
 }
 
-- (void)find:(NSString *)query wholeWords:(BOOL)whole token:(CancelToken *)token
-        done:(void (^)(NSArray<Hit *> *, NSInteger, NSInteger))done {
+- (void)find:(Query *)q page:(NSInteger)only token:(CancelToken *)token done:(void (^)(NSArray<Hit *> *, NSIndexSet *))done {
     dispatch_async(_queue, ^{
         NSMutableArray<Hit *> *hits = [NSMutableArray array];
-        Folded *q __attribute__((objc_precise_lifetime)) = [[Folded alloc] initWithString:query];
-        // OCR writes a space, or nothing, where the page has a half-space.
-        Folded *lq __attribute__((objc_precise_lifetime)) = [[Folded alloc] initWithString:[query stringByReplacingOccurrencesOfString:@"\u200C" withString:@" "]];
-        long m = [q count];
+        NSMutableIndexSet *unread = [NSMutableIndexSet indexSet];
         PDFDocument *doc = [self textDocument];
-        NSInteger empty = 0, pages = (NSInteger)doc.pageCount;
-        for (NSInteger i = 0; i < pages && m > 0 && hits.count < 5000; i++) @autoreleasepool {
+        NSInteger pages = (NSInteger)doc.pageCount;
+        for (NSInteger i = MAX(0, only); i < (only < 0 ? pages : MIN(pages, only + 1)); i++) @autoreleasepool {
             if (token.cancelled) return;
             OCRPage *ocr = self->_ocr[@(i)];
-            BOOL loose = ocr && ![ocr readsPersian];
+            BOOL arabic = ocr && ![ocr readsPersian];
             NSString *s = ocr ? ocr.text : [doc pageAtIndex:(NSUInteger)i].string ?: @"";
             Folded *f = self->_text[@(i)];
             if (!f) {
                 self->_text[@(i)] = f = [[Folded alloc] initWithString:s];
-                if (loose) [f loosen];
+                if (arabic) [f loosen];
             }
-            long n = [f count];
-            if (n == 0) { empty++; continue; }
-            if (!ocr && n >= 30 && ![self hasText:i]) empty++;
-            const uint32_t *t = f->cps.bytes, *a = f->starts.bytes, *b = f->ends.bytes;
-            for (long p = -1, e = 0;;) {
-                p = loose ? vq_find_loose(t, n, lq->cps.bytes, [lq count], p + 1, &e)
-                  : ocr ? vq_find_spaced(t, n, lq->cps.bytes, [lq count], p + 1, &e)
-                        : vq_find(t, n, q->cps.bytes, m, p + 1);
-                if (p < 0) break;
-                if (!ocr) e = p + m;
-                if (whole && ((p > 0 && IsWordChar(t[p - 1])) || (e < n && IsWordChar(t[e])))) continue;
-                Hit *h = [[Hit alloc] init];
-                h.page = i;
-                h.ocr = ocr != nil;
-                h.range = NSMakeRange(a[p], b[e - 1] - a[p]);
-                long from = p > 25 ? p - 25 : 0, to = e + 40 < n ? e + 40 : n;
-                NSString *around = [s substringWithRange:NSMakeRange(a[from], b[to - 1] - a[from])];
-                h.text = [[around componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]] componentsJoinedByString:@" "];
-                [hits addObject:h];
-            }
+            if (!ocr && ![self hasText:i]) [unread addIndex:(NSUInteger)i];
+            if (hits.count < MostHits) [hits addObjectsFromArray:FindOnPage(q, f, s, i, ocr != nil, arabic)];
         }
-        dispatch_async(dispatch_get_main_queue(), ^{ done(hits, empty, pages); });
+        dispatch_async(dispatch_get_main_queue(), ^{ done(hits, unread); });
     });
 }
 
@@ -499,10 +596,17 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
     NSSegmentedControl *_tabs;
     NSTabView *_panes;
     NSSearchField *_search;
-    NSButton *_whole, *_all;
-    NSTextField *_info, *_status;
+    NSPopUpButton *_mode;
+    NSButton *_whole, *_similar, *_all, *_readAll;
+    NSTextField *_info, *_notice, *_status;
+    NSScrollView *_resultsBox;
     NSTableView *_results, *_marks;
     NSArray<Hit *> *_hits;
+    Query *_query;                     // what _hits answers, nil without a search
+    BOOL _searching;
+    NSMutableIndexSet *_unread;        // this document's pages the search could not see
+    NSMutableIndexSet *_justRead;      // pages recognized while the search was running
+    NSInteger _unreadElsewhere;
     CancelToken *_token;
     BOOL _dirty, _cropOn, _cropBusy;
     NSArray<NSValue *> *_boxes;        // original crop boxes
@@ -664,22 +768,47 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
     _search.action = @selector(runSearch:);
     ((NSSearchFieldCell *)_search.cell).sendsWholeSearchString = YES;
     [sp addSubview:_search];
+    _search.toolTip = @"Put words in quotation marks to keep them together";
+    _mode = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(6, ph - 59, S - 12, 25) pullsDown:NO];
+    [_mode addItemsWithTitles:@[ @"Exact phrase", @"All words, close together", @"All words on one page", @"Any of the words" ]];
+    _mode.itemArray[SearchNear].toolTip = [NSString stringWithFormat:@"All the words within %ld words of each other, in any order", NearWords];
+    _mode.target = self;
+    _mode.action = @selector(runSearch:);
+    _mode.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+    [sp addSubview:_mode];
+    _similar = [NSButton checkboxWithTitle:@"Similar spelling" target:self action:@selector(runSearch:)];
+    _similar.frame = NSMakeRect(8, ph - 102, S - 16, 20);
+    _similar.autoresizingMask = NSViewMinYMargin;
+    _similar.toolTip = @"Also finds words that OCR read slightly wrong, such as other dots on a letter";
+    [sp addSubview:_similar];
     _whole = [NSButton checkboxWithTitle:@"Whole words" target:self action:@selector(runSearch:)];
-    _whole.frame = NSMakeRect(8, ph - 54, S - 16, 20);
+    _whole.frame = NSMakeRect(8, ph - 82, S - 16, 20);
     _whole.autoresizingMask = NSViewMinYMargin;
     [sp addSubview:_whole];
     _all = [NSButton checkboxWithTitle:@"All open documents" target:self action:@selector(runSearch:)];
-    _all.frame = NSMakeRect(8, ph - 75, S - 16, 20);
+    _all.frame = NSMakeRect(8, ph - 122, S - 16, 20);
     _all.autoresizingMask = NSViewMinYMargin;
     [sp addSubview:_all];
     _info = [NSTextField wrappingLabelWithString:@""];
-    _info.frame = NSMakeRect(8, ph - 113, S - 16, 34);
+    _info.frame = NSMakeRect(8, ph - 145, S - 16, 17);
     _info.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
     _info.textColor = [NSColor secondaryLabelColor];
     [sp addSubview:_info];
+    _notice = [NSTextField wrappingLabelWithString:@""];
+    _notice.frame = NSMakeRect(8, ph - 235, S - 16, 86);
+    _notice.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+    _notice.font = [NSFont systemFontOfSize:11];
+    _notice.selectable = NO;
+    [sp addSubview:_notice];
+    _readAll = [NSButton buttonWithTitle:@"" target:self action:@selector(recognizeAll:)];
+    _readAll.frame = NSMakeRect(4, ph - 265, S - 8, 28);
+    _readAll.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
+    [sp addSubview:_readAll];
     NSTableView *t = nil;
-    [sp addSubview:[self tableIn:NSMakeRect(0, 0, S, ph - 117) table:&t action:@selector(resultClicked:)]];
+    _resultsBox = [self tableIn:NSMakeRect(0, 0, S, ph - 149) table:&t action:@selector(resultClicked:)];
+    [sp addSubview:_resultsBox];
     _results = t;
+    _results.rowHeight = 54;
     [self addPane:sp];
 
     NSTableView *m = nil;
@@ -731,6 +860,7 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
                            _cropBusy ? @"    Finding the text block…" : _cropOn ? @"    Margins cropped" : @"",
                            _ocrNote ? [@"    " stringByAppendingString:_ocrNote] : @""];
     _overlay.needsDisplay = YES;
+    [self refreshNotice];
     if (n) [self recognizeSoon];
 }
 - (void)refreshOverlay:(NSNotification *)n {
@@ -772,13 +902,22 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
         f = [NSTextField wrappingLabelWithString:@""];
         f.identifier = @"cell";
         f.selectable = NO;
-        f.maximumNumberOfLines = 2;
+        f.maximumNumberOfLines = t == _results ? 3 : 2;
         f.font = [NSFont systemFontOfSize:12];
     }
     if (t == _results) {
         Hit *h = _hits[(NSUInteger)row];
         NSString *name = h.owner == self ? @"" : [NSString stringWithFormat:@"%@, ", h.owner.url.lastPathComponent ?: @"closed"];
-        f.stringValue = [NSString stringWithFormat:@"%@p. %ld\n%@", name, (long)h.page + 1, h.text];
+        NSString *head = [NSString stringWithFormat:@"%@p. %ld\n", name, (long)h.page + 1];
+        NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:[head stringByAppendingString:h.text]
+            attributes:@{ NSFontAttributeName : f.font, NSForegroundColorAttributeName : [NSColor labelColor] }];
+        NSMutableParagraphStyle *side = [[NSMutableParagraphStyle alloc] init];
+        BOOL persian = [h.text rangeOfString:@"[\\u0620-\\u06D3]{2}" options:NSRegularExpressionSearch].location != NSNotFound;
+        side.alignment = persian ? NSTextAlignmentRight : NSTextAlignmentLeft;
+        [text addAttribute:NSParagraphStyleAttributeName value:side range:NSMakeRange(head.length, h.text.length)];
+        for (NSValue *m in h.marks)
+            [text addAttribute:NSFontAttributeName value:[NSFont boldSystemFontOfSize:12] range:NSMakeRange(head.length + m.rangeValue.location, m.rangeValue.length)];
+        f.attributedStringValue = text;
     } else {
         NSDictionary *m = [self marks][(NSUInteger)row];
         f.stringValue = [NSString stringWithFormat:@"%@\np. %ld", m[@"name"], [m[@"page"] longValue] + 1];
@@ -825,51 +964,118 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
 - (void)runSearch:(id)sender {
     _token.cancelled = YES;
     CancelToken *token = _token = [[CancelToken alloc] init];
-    NSString *q = _search.stringValue;
+    Query *q = _query = [[Query alloc] initWithString:_search.stringValue mode:(SearchMode)_mode.indexOfSelectedItem
+                                                whole:_whole.state == NSControlStateValueOn similar:_similar.state == NSControlStateValueOn];
     _hits = @[];
-    _view.highlightedSelections = nil;
-    _overlay.needsDisplay = YES;
-    [_results reloadData];
-    if (![[Folded alloc] initWithString:q].count) { _info.stringValue = @""; return; }
-    _info.stringValue = @"Searching…";
+    _unread = [NSMutableIndexSet indexSet];
+    _justRead = [NSMutableIndexSet indexSet];
+    _unreadElsewhere = 0;
+    _searching = q != nil;
+    [self showHits];
+    if (!q) return;
 
     NSArray<DocController *> *docs = _all.state == NSControlStateValueOn ? [App().docs copy] : @[ self ];
-    __block NSInteger left = (NSInteger)docs.count, empty = 0, pages = 0;
+    __block NSInteger left = (NSInteger)docs.count;
     NSMutableArray<Hit *> *found = [NSMutableArray array];
     __weak DocController *weak = self;
     for (DocController *d in docs) {
         __weak DocController *owner = d;
-        [d->_reader find:q wholeWords:_whole.state == NSControlStateValueOn token:token
-                    done:^(NSArray<Hit *> *hits, NSInteger e, NSInteger n) {
-            if (token.cancelled) return;
+        [d->_reader find:q page:-1 token:token done:^(NSArray<Hit *> *hits, NSIndexSet *unread) {
+            DocController *me = weak;
+            if (!me || token.cancelled) return;
             for (Hit *h in hits) h.owner = owner;
             [found addObjectsFromArray:hits];
-            empty += e;
-            pages += n;
+            if (owner == me) [me->_unread addIndexes:unread];
+            else me->_unreadElsewhere += (NSInteger)unread.count;
             if (--left > 0) return;
-            [weak showHits:found emptyPages:empty of:pages];
+            me->_searching = NO;
+            me->_hits = found;
+            [me showHits];
+            if (found.count) [me selectHit:0];
+            [me->_justRead enumerateIndexesUsingBlock:^(NSUInteger n, BOOL *stop) { [me searchPage:(NSInteger)n]; }];
         }];
     }
 }
 
-- (void)showHits:(NSArray<Hit *> *)hits emptyPages:(NSInteger)empty of:(NSInteger)pages {
-    _hits = hits;
-    if (pages > 0 && empty == pages && !hits.count) _info.stringValue = @"This PDF has no text to search. Use OCR > Recognize All Pages first.";
-    else if (empty) _info.stringValue = [NSString stringWithFormat:@"%lu results. %ld pages have no text.", (unsigned long)hits.count, (long)empty];
-    else _info.stringValue = [NSString stringWithFormat:@"%lu results", (unsigned long)hits.count];
+// A page was recognized: its results join the list, and what the reader looks at stays where it is.
+- (void)searchPage:(NSInteger)n {
+    if (!_query) return;
+    if (_searching) { [_justRead addIndex:(NSUInteger)n]; return; }
+    CancelToken *token = _token;
+    __weak DocController *weak = self;
+    [_reader find:_query page:n token:token done:^(NSArray<Hit *> *hits, NSIndexSet *unread) {
+        DocController *me = weak;
+        if (!me || token.cancelled) return;
+        if (!unread.count) [me->_unread removeIndex:(NSUInteger)n];
+        NSInteger row = me->_results.selectedRow;
+        Hit *selected = row >= 0 && row < (NSInteger)me->_hits.count ? me->_hits[(NSUInteger)row] : nil;
+        NSMutableArray<Hit *> *all = [NSMutableArray array];
+        NSUInteger at = NSNotFound, own = NSNotFound;
+        for (Hit *h in me->_hits) {
+            if (h.owner == me && h.page == n) continue;
+            if (h.owner == me && h.page > n && at == NSNotFound) at = all.count;
+            [all addObject:h];
+            if (h.owner == me) own = all.count;
+        }
+        if (at == NSNotFound) at = own == NSNotFound ? all.count : own;
+        for (Hit *h in hits) h.owner = me;
+        if (!hits.count && all.count == me->_hits.count) { [me refreshNotice]; return; }
+        if (all.count + hits.count <= MostHits) [all insertObjects:hits atIndexes:[NSIndexSet indexSetWithIndexesInRange:NSMakeRange(at, hits.count)]];
+        me->_hits = all;
+        [me showHits];
+        NSUInteger again = selected ? [all indexOfObjectIdenticalTo:selected] : NSNotFound;
+        if (again != NSNotFound) [me->_results selectRowIndexes:[NSIndexSet indexSetWithIndex:again] byExtendingSelection:NO];
+    }];
+}
+
+- (void)showHits {
+    NSUInteger n = _hits.count;
+    _info.stringValue = !_query ? @"" : _searching ? @"Searching…" : !n ? @"No results" : n == 1 ? @"1 result"
+                      : [NSString stringWithFormat:n < MostHits ? @"%lu results" : @"The first %lu results", (unsigned long)n];
     [_results reloadData];
     NSMutableArray<PDFSelection *> *sel = [NSMutableArray array];
-    for (Hit *h in hits) {
+    for (Hit *h in _hits) {
         if (h.owner != self || h.ocr) continue;
         if (sel.count >= 300) break;
-        PDFSelection *x = [[_doc pageAtIndex:(NSUInteger)h.page] selectionForRange:h.range];
-        if (!x) continue;
-        x.color = [[NSColor systemYellowColor] colorWithAlphaComponent:0.5];
-        [sel addObject:x];
+        for (NSValue *r in h.parts) {
+            PDFSelection *x = [[_doc pageAtIndex:(NSUInteger)h.page] selectionForRange:r.rangeValue];
+            if (!x) continue;
+            x.color = [[NSColor systemYellowColor] colorWithAlphaComponent:0.5];
+            [sel addObject:x];
+        }
     }
-    _view.highlightedSelections = sel;
+    _view.highlightedSelections = sel.count ? sel : nil;
     _overlay.needsDisplay = YES;
-    if (hits.count) [self selectHit:0];
+    [self refreshNotice];
+}
+
+// Says when the search could not see every page, and what to do about it.
+- (void)refreshNotice {
+    NSString *text = @"";
+    NSUInteger n = _query && !_searching ? _unread.count : 0;
+    if (n && _ocrAll) {
+        text = [NSString stringWithFormat:@"%@. Results on new pages join the list as they are read. You can stop at any time; finished pages are kept.", _ocrNote];
+    } else if (n) {
+        text = [NSString stringWithFormat:@"%lu of %lu pages have not been read yet, so results may be missing. Recognize all of them now (a long book takes hours)%@",
+                (unsigned long)n, (unsigned long)_doc.pageCount,
+                AutoOCR() ? @", or just scroll: a page is read when you stop on it, and its results join the list." : @"."];
+    } else if (_query && !_searching && _unreadElsewhere) {
+        text = [NSString stringWithFormat:@"%ld pages of other open documents have not been read yet. Recognize them in their own window.", (long)_unreadElsewhere];
+    }
+    NSRect box = _notice.superview.bounds;
+    CGFloat top = box.size.height - 149, height = 0;
+    if (text.length) {
+        _notice.stringValue = text;
+        height = ceil([_notice.cell cellSizeForBounds:NSMakeRect(0, 0, box.size.width - 16, 1000)].height) + 4;
+        _notice.frame = NSMakeRect(8, top - height, box.size.width - 16, height);
+        _readAll.title = _ocrAll ? @"Stop Recognizing" : @"Recognize All Pages";
+        _readAll.frame = NSMakeRect(4, top - height - 30, box.size.width - 8, 28);
+        height += n ? 34 : 4;
+    }
+    _notice.hidden = !text.length;
+    _readAll.hidden = !n;
+    NSRect list = NSMakeRect(0, 0, box.size.width, MAX(0, top - height));
+    if (!NSEqualRects(_resultsBox.frame, list)) _resultsBox.frame = list;
 }
 
 - (void)selectHit:(NSInteger)i {
@@ -983,7 +1189,8 @@ static OCREngine ChosenEngine(void) { return (OCREngine)[[NSUserDefaults standar
     }];
 }
 
-static NSString *const Reading = @"Reading text…";
+static NSString *const Reading = @"Reading text…", *const Ahead = @"Reading the next pages…";
+static const NSUInteger AheadPages = 5;   // enough to turn pages without waiting, without keeping the Mac busy
 
 // Like Preview: read a page only once the reader stops on it.
 - (void)recognizeSoon {
@@ -1007,18 +1214,41 @@ static NSString *const Reading = @"Reading text…";
         if (n < _doc.pageCount) [shown addIndex:n];
     }
     // Pages the reader has left again must not keep this one waiting.
+    NSUInteger last = shown.count ? shown.lastIndex : 0;
     for (NSNumber *n in _waiting.allKeys) {
         if ([shown containsIndex:n.unsignedIntegerValue]) continue;
+        if (n.unsignedIntegerValue > last && n.unsignedIntegerValue <= last + AheadPages) continue;
         _waiting[n].cancelled = YES;
         _waiting[n] = nil;
         [_tried removeIndex:n.unsignedIntegerValue];
     }
+    __block BOOL busy = NO;
     [shown enumerateIndexesUsingBlock:^(NSUInteger n, BOOL *stop) {
-        if (self->_ocr[@(n)] || [self->_tried containsIndex:n]) return;
-        [self->_tried addIndex:n];
-        CancelToken *token = self->_waiting[@(n)] = [[CancelToken alloc] init];
-        [self recognize:(NSInteger)n force:NO token:token then:nil];
+        [self readSoon:n];
+        busy |= self->_waiting[@(n)] != nil;
     }];
+    if (busy) {   // perhaps it was begun as a next page
+        if (!_ocrAll) _ocrNote = Reading;
+        [self viewChanged:nil];
+        return;
+    }
+    // Then the next pages, one at a time, so that a page the reader jumps to waits for at most one other.
+    if (!shown.count || _waiting.count || _ocrAll) return;
+    if (@available(macOS 12.0, *)) if (NSProcessInfo.processInfo.lowPowerModeEnabled) return;
+    for (NSUInteger n = last + 1; n <= last + AheadPages && n < _doc.pageCount && !_waiting.count; n++) {
+        if (![self readSoon:n]) continue;
+        _ocrNote = Ahead;
+        [self viewChanged:nil];
+    }
+}
+// A page for automatic OCR. NO when it was looked at already.
+- (BOOL)readSoon:(NSUInteger)n {
+    if (_ocr[@(n)] || [_tried containsIndex:n]) return NO;
+    [_tried addIndex:n];
+    CancelToken *token = _waiting[@(n)] = [[CancelToken alloc] init];
+    __weak DocController *weak = self;
+    [self recognize:(NSInteger)n force:NO token:token then:^{ [weak recognizeSoon]; }];
+    return YES;
 }
 - (void)recognize:(NSInteger)n force:(BOOL)force token:(CancelToken *)token then:(void (^)(void))then {
     _ocrRunning++;
@@ -1033,9 +1263,10 @@ static NSString *const Reading = @"Reading text…";
         if (o) {   // also when it was stopped: the page is finished, so keep it
             if (me->_selPage == n) [me clearOCRSelection];
             me->_ocr[@(n)] = o;
+            [me searchPage:n];
         }
         if (e && !token.cancelled) me->_ocrNote = [@"OCR: " stringByAppendingString:e.localizedDescription];
-        else if (!me->_ocrRunning && [me->_ocrNote isEqualToString:Reading]) me->_ocrNote = nil;
+        else if (!me->_ocrRunning && (me->_ocrNote == Reading || me->_ocrNote == Ahead)) me->_ocrNote = nil;
         [me viewChanged:nil];
         if (then && !token.cancelled) then();
     }];
@@ -1097,6 +1328,7 @@ static NSString *const Reading = @"Reading text…";
     [_tried addIndexesInRange:NSMakeRange(0, _doc.pageCount)];
     _ocrNote = @"Recognized text deleted";
     [self clearOCRSelection];
+    if (_query) [self runSearch:nil];
     [self viewChanged:nil];
 }
 - (void)toggleAutoOCR:(id)sender {
@@ -1201,7 +1433,8 @@ static NSString *const Reading = @"Reading text…";
         long a, b;
         if (!h.ocr || h.owner != self || ![visible containsIndex:(NSUInteger)h.page]) continue;
         OCRPage *o = _ocr[@(h.page)];
-        if (o && [self words:o in:h.range from:&a to:&b]) [self fill:[self rectsOnPage:h.page from:a to:b] page:h.page in:overlay];
+        for (NSValue *r in o ? h.parts : nil)
+            if ([self words:o in:r.rangeValue from:&a to:&b]) [self fill:[self rectsOnPage:h.page from:a to:b] page:h.page in:overlay];
     }
     if (_selPage >= 0 && [visible containsIndex:(NSUInteger)_selPage]) {
         [[[NSColor selectedTextBackgroundColor] colorWithAlphaComponent:0.5] setFill];

@@ -106,6 +106,14 @@ uint32_t d[]={0x643,0x648};
   int b[4];
   memset(g,235,sizeof g);CK(!vq_content_box(g,300,430,b));                                  // blank
   text(50,60,250,370);CK(vq_content_box(g,300,430,b)&&nearb(b,50,60,250,370));              // plain
+  // similar spelling: dots cost half a letter, a match with mistakes is a whole word or has an ending, numbers must be right
+  #define U(name,s) uint32_t name[200];long name##n=0;for(const char*z=s;*z;){uint32_t u=(unsigned char)*z++;if(u>=0xC0)u=(u&31)<<6|(*z++&63);name[name##n++]=vq_fold(u);}
+  {U(v,"در کتابخانه کنابها و کباب دیدم نه کتابی");U(q,"کتاب");long e=0,p=vq_find_similar(v,vn,q,qn,0,&e);CK(p==3&&e==7);p=vq_find_similar(v,vn,q,qn,p+1,&e);CK(p==12&&e==16);p=vq_find_similar(v,vn,q,qn,p+1,&e);CK(p==21&&e==25);p=vq_find_similar(v,vn,q,qn,p+1,&e);CK(p==34&&e==38);CK(vq_find_similar(v,vn,q,qn,p+1,&e)==-1);}
+  {U(v,"رسید تاریح 1346 1345 آذربا یجان");U(a,"تاریخ");U(b,"1347");U(c,"آذربایجان");U(d,"رشید");U(f,"از");long e=0;CK(vq_find_similar(v,vn,b,bn,0,&e)==-1);CK(vq_find_similar(v,vn,a,an,0,&e)==5&&e==10);CK(vq_find_similar(v,vn,c,cn,0,&e)==21&&e==vn);CK(vq_find_similar(v,vn,d,dn,0,&e)==0&&e==4);CK(vq_find_similar(v,vn,f,fn,0,&e)==-1);CK(vq_find_similar(v,vn,a,0,0,&e)==-1&&vq_find_similar(v,0,a,an,0,&e)==-1);}
+  // words near each other: the shortest passages, not overlapping
+  {uint32_t v[]={'a',' ','x',' ','x',' ','b',' ','a',' ','b',' ','x',' ','x',' ','x',' ','a'};VQPlace p[]={{18,19,0},{6,7,1},{0,1,0},{10,11,1},{8,9,0}};long o[5][2];
+   CK(vq_near(v,19,p,5,2,4,o,5)==2&&o[0][0]==0&&o[0][1]==1&&o[1][0]==2&&o[1][1]==3&&p[4].from==18);CK(vq_near(v,19,p,5,2,3,o,5)==1&&p[o[0][0]].from==6&&p[o[0][1]].from==8);
+   CK(vq_near(v,19,p,5,2,4,o,1)==1);CK(vq_near(v,19,p,5,3,9,o,5)==0);CK(vq_near(v,19,p,0,1,9,o,5)==0);CK(vq_near(v,19,p,5,33,9,o,5)==0);}
   text(140,395,160,401);CK(vq_content_box(g,300,430,b)&&nearb(b,50,60,250,401));            // page number kept
   rect(0,0,14,430,5);rect(292,0,300,430,5);CK(vq_content_box(g,300,430,b)&&nearb(b,50,60,250,401)); // black scan edges
   rect(20,200,22,202,10);CK(vq_content_box(g,300,430,b)&&nearb(b,50,60,250,401));           // dust
@@ -142,6 +150,9 @@ uint32_t d[]={0x643,0x648};
   {const char*s="level\tpage_num\tx\n1\t1\t0\t0\t0\t0\t0\t0\t9\t9\t-1\t\n4\t1\t1\t1\t1\t0\t5\t6\t7\t8\t-1\t\n5\t1\t1\t1\t1\t1\t5\t6\t7\t8\t96.55\tab\n5\t1\t1\t1\t1\t2\t5\t6\t7\t8\t20\t \n5\t1\t1\t1\t1\t3\t1\t2\t3\t4\t50.1\tc";
    long p=0,n=(long)strlen(s);VQTsv w={0};CK(vq_next_tsv(s,n,&p,&w)&&w.left==5&&w.height==8&&w.conf==96&&w.len==2&&w.line==1);CK(vq_next_tsv(s,n,&p,&w)&&w.len==1&&w.text[0]=='c');CK(!vq_next_tsv(s,n,&p,&w));}
   srand(1);
+  for(int k=0;k<20000;k++){uint32_t v[80],q[12];int n=rand()%80,m=rand()%12;for(int i=0;i<n;i++)v[i]=(uint32_t[]){' ',0x628,0x62A,0x627,'1','.'}[rand()%6];for(int i=0;i<m;i++)q[i]=(uint32_t[]){' ',0x628,0x62A,0x627,'1'}[rand()%5];
+   long e=0,p=-1,o[9][2];while((p=vq_find_similar(v,n,q,m,p+1,&e))>=0)CK(p<e&&e<=n);
+   VQPlace w[9];int c=rand()%10,T=1+rand()%3;for(int i=0;i<c;i++){w[i].from=n?rand()%n:0;w[i].to=w[i].from+1;w[i].term=rand()%T;}long f=vq_near(v,n,w,c,T,1+rand()%9,o,9);for(long i=0;i<f;i++)CK(o[i][0]<=o[i][1]&&o[i][1]<c&&(!i||o[i][0]>o[i-1][1]));}
   for(int k=0;k<2000;k++){static double L[60][4];int n=rand()%60,o[60],seen[60]={0};for(int i=0;i<n;i++){L[i][0]=rand()%300;L[i][1]=rand()%500;L[i][2]=L[i][0]+1+rand()%200;L[i][3]=L[i][1]+1+rand()%30;}vq_reading_order((const double(*)[4])L,n,k&1,o);for(int i=0;i<n;i++)seen[o[i]]++;for(int i=0;i<n;i++)CK(seen[i]==1);}
   for(int k=0;k<20000;k++){char s[60];int n=rand()%60;for(int i=0;i<n;i++)s[i]="0123456789\t\t\t\n-.a "[rand()%19];long p=0;VQTsv w={0};while(vq_next_tsv(s,n,&p,&w))CK(w.text>=s&&w.text+w.len<=s+n);}
 for(int k=0;k<3000;k++){int w=1+rand()%300,h=1+rand()%430;for(int i=0;i<w*h;i++)g[i]=rand()%(1+rand()%256);if(vq_content_box(g,w,h,b))CK(b[0]>=0&&b[1]>=0&&b[2]<=w&&b[3]<=h&&b[0]<b[2]&&b[1]<b[3]);}

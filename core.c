@@ -114,6 +114,8 @@ int vq_looks_arabic(const uint32_t *t, long n) {
     return ar > fa && ar * 8 >= words;   // a list of names has al- here and there, Arabic has it everywhere
 }
 
+static int is_digit(uint32_t c) { return c >= '0' && c <= '9'; }
+
 static long find_spaced(const uint32_t *t, long n, const uint32_t *q, long m, long from, long *end, int arabic) {
     while (m > 0 && *q == ' ') { q++; m--; }
     if (m <= 0 || from < 0) return -1;
@@ -142,10 +144,105 @@ long vq_find(const uint32_t *t, long n, const uint32_t *q, long m, long from) {
     return -1;
 }
 
+// Letters with the same shape under the dots, folded.
+static uint32_t shape(uint32_t c) {
+    switch (c) {
+        case 0x067E: case 0x062A: case 0x062B: case 0x0646: case 0x06CC: return 0x0628;   // pe te se nun yeh: be
+        case 0x062C: case 0x0686: case 0x062E: return 0x062D;                             // jim che khe: he
+        case 0x0630: return 0x062F;                                                       // zal: dal
+        case 0x0632: case 0x0698: return 0x0631;                                          // ze zhe: re
+        case 0x0634: return 0x0633; case 0x0636: return 0x0635; case 0x0638: return 0x0637; case 0x063A: return 0x0639;
+        case 0x0642: return 0x0641; case 0x06AF: return 0x06A9;                           // ghaf: fe, gaf: kaf
+    }
+    return c;
+}
+
+static int word_start(const uint32_t *t, long i) { return t[i] != ' ' && (i == 0 || t[i - 1] == ' ' || t[i - 1] < '0'); }
+static int word_end(const uint32_t *t, long n, long i) { return i == n || t[i] == ' ' || t[i] < '0' || (t[i] > '9' && t[i] < 'A'); }
+
+// Is what is left of the word an ending such as plural ha, haye or the short verb "is"?
+static int ending(const uint32_t *t, long n, long i) {
+    static const uint32_t list[][4] = { {0x647,0x627}, {0x647,0x627,0x6CC}, {0x6CC}, {0x627,0x646}, {0x627,0x645}, {0x627,0x62A}, {0x627,0x634} };
+    for (size_t k = 0; k < sizeof list / sizeof *list; k++) {
+        long l = 0;
+        while (l < 4 && list[k][l] && i + l < n && t[i + l] == list[k][l]) l++;
+        if ((l == 4 || !list[k][l]) && word_end(t, n, i + l)) return 1;
+    }
+    return 0;
+}
+
+long vq_find_similar(const uint32_t *t, long n, const uint32_t *q, long m, long from, long *end) {
+    while (m > 0 && *q == ' ') { q++; m--; }
+    if (m <= 0 || m > 200 || from < 0) return -1;
+    long letters = 0;
+    for (long k = 0; k < m; k++) letters += q[k] != ' ';
+    // In halves of a letter. Numbers have to be right.
+    int most = letters < 3 ? 0 : letters < 5 ? 1 : letters < 8 ? 2 : letters < 12 ? 3 : 4;
+    int row[2][201];
+    for (long i = from; i < n; i++) {
+        if (!word_start(t, i)) continue;
+        int best = most + 1;
+        for (long k = 0; k <= m; k++) row[0][k] = k ? row[0][k - 1] + (q[k - 1] == ' ' ? 0 : 2) : 0;
+        for (long j = 0; i + j < n; j++) {
+            int *a = row[j & 1], *b = row[!(j & 1)], least;
+            uint32_t c = t[i + j];
+            least = b[0] = a[0] + (c == ' ' ? 0 : 2);
+            for (long k = 1; k <= m; k++) {
+                uint32_t p = q[k - 1];
+                int d = a[k - 1] + (p == c ? 0 : p == ' ' || c == ' ' || is_digit(p) || is_digit(c) ? 9 : shape(p) == shape(c) ? 1 : 2);
+                int drop = b[k - 1] + (p == ' ' ? 0 : is_digit(p) ? 9 : 2), extra = a[k] + (c == ' ' ? 0 : is_digit(c) ? 9 : 2);
+                b[k] = d < drop ? (d < extra ? d : extra) : (drop < extra ? drop : extra);
+                if (b[k] < least) least = b[k];
+            }
+            // A match with mistakes has to be the whole word, apart from its ending.
+            if (c != ' ' && b[m] < best && (b[m] == 0 || word_end(t, n, i + j + 1) || ending(t, n, i + j + 1))) {
+                best = b[m];
+                *end = i + j + 1;
+            }
+            if (least > most || !best) break;
+        }
+        if (best <= most) return i;
+    }
+    return -1;
+}
+
+static int by_place(const void *a, const void *b) {
+    const VQPlace *x = a, *y = b;
+    if (x->from != y->from) return x->from < y->from ? -1 : 1;
+    if (x->to != y->to) return x->to < y->to ? -1 : 1;
+    return x->term - y->term;
+}
+long vq_near(const uint32_t *t, long n, VQPlace *p, long count, int terms, long words, long (*out)[2], long room) {
+    if (count <= 0 || terms < 1 || terms > 32) return 0;
+    qsort(p, (size_t)count, sizeof *p, by_place);
+    long seen[32] = {0}, found = 0;
+    int have = 0;
+    for (long a = 0, b = 0; b < count && found < room; b++) {
+        if (!seen[p[b].term]++) have++;
+        while (have == terms) {
+            if (seen[p[a].term] > 1) { seen[p[a++].term]--; continue; }
+            // The shortest passage that ends here.
+            long gaps = 0, to = p[a].to;
+            for (long k = a; k <= b; k++) if (p[k].to > to) to = p[k].to;
+            for (long i = p[a].from; i < to && i < n; i++) gaps += t[i] == ' ';
+            if (gaps < words) {
+                out[found][0] = a;
+                out[found++][1] = b;
+                memset(seen, 0, sizeof seen);
+                have = 0;
+                a = b + 1;
+            } else {
+                seen[p[a++].term]--;
+                have--;
+            }
+        }
+    }
+    return found;
+}
+
 static int same_letter(uint32_t arabic, uint32_t persian) {   // both folded
     return arabic == persian || arabic == vq_loose(persian) || (persian == 0x067E && arabic == 0x06CC);
 }
-static int is_digit(uint32_t c) { return c >= '0' && c <= '9'; }
 
 // The next number in t, such as 25/6/8, from *i on. Returns its length, 0 when there is none.
 static long next_number(const uint32_t *t, long n, long *i) {

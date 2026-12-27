@@ -23,8 +23,10 @@ that it was signed with the author's key, and replaces itself. Turn that off wit
 
 ## What it does
 
-- Recognizes scanned pages as you read, or the whole book at once
+- Recognizes scanned pages as you read, and the next five ahead of you, or the whole book at once
 - Search that treats ی/ي, ک/ك, Persian and Arabic digits, diacritics and ZWNJ variants as the same
+- Searches for a phrase, for several words close together or on one page, or for any of them, and finds words that OCR read slightly wrong
+- Says when pages have not been read yet, and adds their results to the list as they are read
 - Exports a searchable PDF or plain text
 - Highlights, notes and bookmarks
 - Crops scan margins on screen, without changing the file
