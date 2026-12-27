@@ -79,10 +79,22 @@ int main(void){
    int m=vq_missing_lines(q,n,o,after,5);CK(m>=0&&m<=5);for(int i=0;i<m;i++){CK(after[i]>=0&&after[i]<n);vq_trim_line(g,300,430,q[after[i]],o[i]);}}
   {uint32_t a[]={0x6F1,0x6F9,0x6F1,0x60C,' ',0x6F2,'-',0x6F3},b[]={0x6F1,0x6F9,0x628},c[]={0x6F1},d[]={0x661,0x662,0x663,0x628};
    CK(vq_mostly_digits(a,8)&&!vq_mostly_digits(b,3)&&!vq_mostly_digits(c,1)&&vq_mostly_digits(d,4)&&!vq_mostly_digits(a,0));}
+  // a web site's stamp is no text of the page
+  {uint32_t a[]={'x','.','i','r','\n','p',' ','3','\n',0x6A9,0x648,'\r','\n'},b[]={'q','\n','X'+32,'.','i','r',' ','\n','p','7'},c[]={'x','.','i'};
+uint32_t d[]={0x643,0x648};
+   #define OWN(p,n,q,m) vq_own_text(p,n,(const uint32_t*const[]){q},(long[]){m},1,1)
+   CK(OWN(a,13,b,10)==2);CK(OWN(a,13,b,0)==8);CK(OWN(a,4,c,3)==4);CK(OWN(c,3,a,4)==3);CK(OWN(a,13,a,13)==0);CK(OWN(a,0,b,10)==0);CK(OWN(a+9,2,d,2)==0);
+   const uint32_t*two[]={b,c,a};long len[]={10,3,13};CK(vq_own_text(a,13,two,len,3,2)==2&&vq_own_text(a,13,two,len,2,2)==8&&vq_own_text(a,13,two,len,0,1)==8);}
   // cutting a line out of a page: a slanted box, and back to the page
   {double tl[2]={50,60},tr[2]={130,120},bl[2]={44,68},p[2];VQCut c=vq_cut(tl,tr,bl,0,0);CK(c.w==100&&c.h==10);vq_cut_point(c,100,0,p);CK(abs((int)(p[0]-130))<=1&&abs((int)(p[1]-120))<=1);vq_cut_point(c,0,10,p);CK(p[0]>43.9&&p[0]<44.1&&p[1]>67.9&&p[1]<68.1);
    VQCut m=vq_cut(tl,tr,bl,.5,1);CK(m.w==120&&m.h==20);vq_cut_point(m,10,5,p);CK(p[0]>49.9&&p[0]<50.1&&p[1]>59.9&&p[1]<60.1);CK(vq_cut(tl,tl,bl,0,0).w==0);
    memset(g,200,sizeof g);static uint8_t o[4000];vq_cut_pixels(g,300,430,m,o);CK(o[0]==200&&o[m.w*m.h-1]==200);double far0[2]={-500,-500},far1[2]={-400,-500},far2[2]={-500,-490};vq_cut_pixels(g,300,430,vq_cut(far0,far1,far2,0,0),o);CK(o[5]==255);}
+  // two lines in one box are taken apart, a big headline and a line of the usual height are not
+  {double q[6]={20,100,280,100,20,150},o[2][6];memset(g,230,sizeof g);for(int y=0;y<430;y++)for(int x=30;x<270;x++)if(((y>=108&&y<118)||(y>=133&&y<143))&&x%7<4)g[y*300+x]=20;
+   CK(vq_split_line(g,300,430,q,18,o)&&o[0][1]==100&&o[0][5]>=118&&o[0][5]<=133&&o[1][1]==o[0][5]&&o[1][5]==150&&o[1][0]==20&&o[1][2]==280);CK(!vq_split_line(g,300,430,q,30,o));
+   for(int x=30;x<270;x+=3)g[125*300+x]=20;CK(vq_split_line(g,300,430,q,18,o));
+   memset(g,230,sizeof g);CK(!vq_split_line(g,300,430,q,18,o));for(int y=108;y<143;y++)for(int x=30;x<270;x++)if(x%21<(y>125&&y<135?18:9))g[y*300+x]=20;CK(!vq_split_line(g,300,430,q,18,o));}
+  for(int k=0;k<500;k++){double q[6],o[2][6];for(int i=0;i<6;i++)q[i]=rand()%500-50;for(int i=0;i<300*430;i+=1+rand()%9)g[i]=(uint8_t)rand();vq_split_line(g,300,430,q,5+rand()%20,o);}
   // a bent line of 10 rows between two others becomes straight again
   {enum{W=400,H=70};static uint8_t l[W*H],o[2*W*H];static VQColumn c[2*W];int band[2];memset(l,230,sizeof l);
    for(int x=0;x<W;x++){double u=2.*x/W-1;int m=35+(int)(9*u+8*u*u);for(int k=-1;k<2;k++)for(int y=m-5+k*30;y<m+5+k*30;y++)if(y>=0&&y<H&&x%7<4)l[y*W+x]=20;}

@@ -212,10 +212,11 @@ static Margins Combine(const Margins *m, int n) {
 @implementation PageReader {
     NSURL *_url;
     NSString *_password;
-    dispatch_queue_t _queue;          // owns the two ivars below
+    dispatch_queue_t _queue;          // owns the ivars below
     PDFDocument *_textDoc;
     NSMutableDictionary<NSNumber *, Folded *> *_text;
     NSMutableDictionary<NSNumber *, OCRPage *> *_ocr;
+    NSMutableDictionary<NSNumber *, NSNumber *> *_hasText;   // answers of hasText:
     NSURL *_store;                    // folder with one file per recognized page
 }
 - (instancetype)initWithURL:(NSURL *)url password:(NSString *)password {
@@ -225,6 +226,7 @@ static Margins Combine(const Margins *m, int n) {
         _queue = dispatch_queue_create("soragh.reader", DISPATCH_QUEUE_SERIAL);
         _text = [NSMutableDictionary dictionary];
         _ocr = [NSMutableDictionary dictionary];
+        _hasText = [NSMutableDictionary dictionary];
         _store = [self storeURL];
     }
     return self;
@@ -274,12 +276,10 @@ static Margins Combine(const Margins *m, int n) {
         NSError *e = nil;
         @autoreleasepool {
             PDFPage *page = [[self textDocument] pageAtIndex:(NSUInteger)n];
-            // A few stray characters (a scanner app's stamp) don't count as text.
-            BOOL hasText = [[Folded alloc] initWithString:page.string ?: @""].count >= 30;
             if (!force) o = self->_ocr[@(n)];   // read in the meantime
             BOOL fresh = !o;
             long lost = VQKetabLost();
-            if (fresh && page && !token.cancelled && (force || !hasText)) {
+            if (fresh && page && !token.cancelled && (force || ![self hasText:n])) {
                 NSError *problem = nil;
                 o = VQRecognize(page, engine, &problem);
                 e = problem;
@@ -295,6 +295,33 @@ static Margins Combine(const Margins *m, int n) {
         }
         dispatch_async(dispatch_get_main_queue(), ^{ done(o, e); });
     });
+}
+// Call on _queue only. A few stray characters (a scanner app's stamp) don't count as text, and neither does what
+// two pages near this one say too: web sites print their address on every page of a scanned book.
+- (BOOL)hasText:(NSInteger)n {
+    if (!_hasText[@(n)]) _hasText[@(n)] = @([self findText:n]);
+    return _hasText[@(n)].boolValue;
+}
+- (BOOL)findText:(NSInteger)n {
+    PDFDocument *doc = [self textDocument];
+    NSData *(^points)(NSInteger) = ^NSData *(NSInteger i) {
+        return [[doc pageAtIndex:(NSUInteger)i].string dataUsingEncoding:NSUTF32LittleEndianStringEncoding] ?: [NSData data];
+    };
+    NSData *page = points(n);
+    long letters = (long)(page.length / 4), own = vq_own_text(page.bytes, letters, NULL, NULL, 0, 1);
+    if (own < 30 || own >= 400) return own >= 30;   // no stamp is that long
+    NSMutableArray<NSData *> *texts __attribute__((objc_precise_lifetime)) = [NSMutableArray array];
+    const uint32_t *near[4];
+    long length[4];
+    int pages = 0;
+    for (NSInteger i = MAX(0, n - 2); i <= n + 2 && i < (NSInteger)doc.pageCount; i++) {
+        if (i == n) continue;
+        [texts addObject:points(i)];
+        near[pages] = texts.lastObject.bytes;
+        length[pages++] = (long)(texts.lastObject.length / 4);
+    }
+    // Twice, because a title may well be on two pages in a row.
+    return vq_own_text(page.bytes, letters, near, length, pages, pages > 1 ? 2 : 1) >= 30;
 }
 - (void)exportSearchable:(NSURL *)url done:(void (^)(BOOL))done {
     dispatch_async(_queue, ^{
@@ -348,6 +375,7 @@ static Margins Combine(const Margins *m, int n) {
             }
             long n = [f count];
             if (n == 0) { empty++; continue; }
+            if (!ocr && n >= 30 && ![self hasText:i]) empty++;
             const uint32_t *t = f->cps.bytes, *a = f->starts.bytes, *b = f->ends.bytes;
             for (long p = -1, e = 0;;) {
                 p = loose ? vq_find_loose(t, n, lq->cps.bytes, [lq count], p + 1, &e)
@@ -826,7 +854,7 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
 
 - (void)showHits:(NSArray<Hit *> *)hits emptyPages:(NSInteger)empty of:(NSInteger)pages {
     _hits = hits;
-    if (pages > 0 && empty == pages) _info.stringValue = @"This PDF has no text to search. Use OCR > Recognize All Pages first.";
+    if (pages > 0 && empty == pages && !hits.count) _info.stringValue = @"This PDF has no text to search. Use OCR > Recognize All Pages first.";
     else if (empty) _info.stringValue = [NSString stringWithFormat:@"%lu results. %ld pages have no text.", (unsigned long)hits.count, (long)empty];
     else _info.stringValue = [NSString stringWithFormat:@"%lu results", (unsigned long)hits.count];
     [_results reloadData];

@@ -70,12 +70,12 @@ static NSString *PersianSpelling(NSString *s) {
     const VQWord *w = self.words;
     return [_text substringWithRange:NSMakeRange((NSUInteger)w[a].start, (NSUInteger)(w[b].start + w[b].len - w[a].start))];
 }
-- (NSDictionary *)plist { return @{ @"v" : @8, @"angle" : @(_angle), @"text" : _text, @"engine" : _engine, @"words" : _words }; }
+- (NSDictionary *)plist { return @{ @"v" : @9, @"angle" : @(_angle), @"text" : _text, @"engine" : _engine, @"words" : _words }; }
 - (instancetype)initWithPlist:(NSDictionary *)p {
     NSString *t = p[@"text"], *e = p[@"engine"];
     NSData *d = p[@"words"];
     // Pages saved before the last improvement are read again.
-    if (![p[@"v"] isEqual:@8] || ![p[@"angle"] isKindOfClass:[NSNumber class]] || ![t isKindOfClass:[NSString class]] || ![e isKindOfClass:[NSString class]] ||
+    if (![p[@"v"] isEqual:@9] || ![p[@"angle"] isKindOfClass:[NSNumber class]] || ![t isKindOfClass:[NSString class]] || ![e isKindOfClass:[NSString class]] ||
         ![d isKindOfClass:[NSData class]] || d.length % sizeof(VQWord)) return nil;
     const VQWord *w = d.bytes;
     for (NSUInteger i = 0; i < d.length / sizeof(VQWord); i++)
@@ -133,6 +133,19 @@ static CGImageRef CreatePicture(PDFPage *page, int angle, double pixels) {
     CGImageRef image = CGBitmapContextCreateImage(c);
     CGContextRelease(c);
     return image;
+}
+
+// One byte for each pixel, row by row, 0 is black.
+static NSMutableData *GrayPixels(CGImageRef image) {
+    size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
+    NSMutableData *gray = [NSMutableData dataWithLength:w * h];
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceGray();
+    CGContextRef c = CGBitmapContextCreate(gray.mutableBytes, w, h, 8, w, cs, (CGBitmapInfo)kCGImageAlphaNone);
+    CGColorSpaceRelease(cs);
+    if (!c) return nil;
+    CGContextDrawImage(c, CGRectMake(0, 0, w, h), image);
+    CGContextRelease(c);
+    return gray;
 }
 
 #pragma mark - Apple Vision
@@ -373,11 +386,14 @@ static int TextAngle(PDFPage *page) {
 }
 
 static NSArray<Piece *> *TesseractPieces(PDFPage *page, int angle, CGImageRef image, NSString *languages, NSError **error) {
-    NSString *name = [NSString stringWithFormat:@"soragh-%@.bmp", [NSUUID UUID].UUIDString];
+    // PGM: every Tesseract reads it. The size in the header of macOS's BMP is wrong unless the width is a multiple of 4.
+    NSString *name = [NSString stringWithFormat:@"soragh-%@.pgm", [NSUUID UUID].UUIDString];
     NSString *file = [NSTemporaryDirectory() stringByAppendingPathComponent:name];
-    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
-    NSData *bmp = [rep representationUsingType:NSBitmapImageFileTypeBMP properties:@{}];
-    if (![bmp writeToFile:file atomically:NO]) {
+    NSMutableData *picture = [[[NSString stringWithFormat:@"P5\n%zu %zu\n255\n", CGImageGetWidth(image), CGImageGetHeight(image)]
+                               dataUsingEncoding:NSASCIIStringEncoding] mutableCopy];
+    NSData *gray = GrayPixels(image);
+    if (gray) [picture appendData:gray];
+    if (!gray || ![picture writeToFile:file atomically:NO]) {
         if (error) *error = Problem(@"Couldn't write a temporary picture.");
         return nil;
     }
@@ -496,8 +512,32 @@ static NSData *Letters(KetabLine *read) {
     return d;
 }
 
+static int BySize(const void *a, const void *b) { double x = *(const double *)a, y = *(const double *)b; return (x > y) - (x < y); }
+
+// How high most lines are.
+static double UsualHeight(const double (*box)[6], int n) {
+    NSMutableData *d = [NSMutableData dataWithLength:(NSUInteger)(n + 1) * sizeof(double)];
+    double *height = d.mutableBytes;
+    for (int i = 0; i < n; i++) height[i] = hypot(box[i][4] - box[i][0], box[i][5] - box[i][1]);
+    qsort(height, (size_t)n, sizeof *height, BySize);
+    return height[n / 2];
+}
+
+// Two lines that Vision took for one, when Ketab can read both.
+static NSArray<KetabLine *> *BothLines(const double box[6], double usual, double half[2][6], const uint8_t *gray, int w, int h) {
+    if (!vq_split_line(gray, w, h, box, usual, half)) return nil;
+    NSMutableArray *both = [NSMutableArray array];
+    for (int k = 0; k < 2; k++) {
+        KetabLine *read = VQKetabRead(gray, w, h, half[k], half[k] + 2, half[k] + 4);
+        if (!read.letters.length || read.confidence < .8) return nil;
+        [both addObject:read];
+    }
+    return both;
+}
+
 // Vision skips a line now and then. Ketab looks into the gaps; result: number of the line before -> the lines there.
-static NSDictionary<NSNumber *, NSArray<KetabLine *> *> *MissedLines(const double (*box)[6], int n, const uint8_t *gray, int w, int h) {
+// line[i] is the number of box i: both halves of a line that was taken apart have the same.
+static NSDictionary<NSNumber *, NSArray<KetabLine *> *> *MissedLines(const double (*box)[6], const int *line, int n, const uint8_t *gray, int w, int h) {
     enum { ROOM = 40 };
     double place[ROOM][6];
     int after[ROOM], found = vq_missing_lines(box, n, place, after, ROOM);
@@ -509,7 +549,8 @@ static NSDictionary<NSNumber *, NSArray<KetabLine *> *> *MissedLines(const doubl
         long letters = 0;
         for (NSUInteger i = 0; i < own.length / 4; i++) letters += vq_fold(((const uint32_t *)own.bytes)[i]) > '@';
         if (!letters || read.confidence < (letters < 4 ? .9 : .8)) continue;
-        result[@(after[k])] = [result[@(after[k])] ?: @[] arrayByAddingObject:read];
+        NSNumber *before = @(line[after[k]]);
+        result[before] = [result[before] ?: @[] arrayByAddingObject:read];
     }
     return result;
 }
@@ -531,25 +572,37 @@ static NSArray<Piece *> *Compare(NSArray<Piece *> *pieces, NSArray<VNRecognizedT
 
     NSMutableDictionary<NSNumber *, KetabLine *> *reads = [NSMutableDictionary dictionary];
     NSDictionary<NSNumber *, NSArray<KetabLine *> *> *missed = nil;
+    NSMutableDictionary<NSNumber *, NSArray<KetabLine *> *> *apart = [NSMutableDictionary dictionary];   // lines that were two
     if (ketab) {
         int w = (int)CGImageGetWidth(image), h = (int)CGImageGetHeight(image);
-        NSMutableData *gray = [NSMutableData dataWithLength:(NSUInteger)w * (NSUInteger)h];
-        CGColorSpaceRef cs = CGColorSpaceCreateDeviceGray();
-        CGContextRef c = CGBitmapContextCreate(gray.mutableBytes, (size_t)w, (size_t)h, 8, (size_t)w, cs, (CGBitmapInfo)kCGImageAlphaNone);
-        CGColorSpaceRelease(cs);
-        if (c) CGContextDrawImage(c, CGRectMake(0, 0, w, h), image);
-        NSMutableData *boxes = [NSMutableData dataWithLength:lines.count * 6 * sizeof(double)];
+        NSData *gray = GrayPixels(image);
+        NSMutableData *boxes = [NSMutableData dataWithLength:lines.count * 2 * 6 * sizeof(double)];   // room to take each one apart
+        NSMutableData *numbers = [NSMutableData dataWithLength:lines.count * 2 * sizeof(int)];
         double (*box)[6] = boxes.mutableBytes;
-        for (NSUInteger i = 0; c && i < lines.count; i++) @autoreleasepool {
+        int *number = numbers.mutableBytes, count = (int)lines.count;
+        for (NSUInteger i = 0; gray && i < lines.count; i++) @autoreleasepool {
             VNRecognizedTextObservation *o = lines[i];
             double q[6] = { o.topLeft.x * w, (1 - o.topLeft.y) * h, o.topRight.x * w, (1 - o.topRight.y) * h, o.bottomLeft.x * w, (1 - o.bottomLeft.y) * h };
             memcpy(box[i], q, sizeof q);
+            number[i] = (int)i;
+        }
+        double usual = UsualHeight(box, count);
+        for (NSUInteger i = 0; gray && i < lines.count; i++) @autoreleasepool {
+            VNRecognizedTextObservation *o = lines[i];
             if (!MostlyRTL([o topCandidates:1].firstObject.string)) continue;
-            KetabLine *read = VQKetabRead(gray.bytes, w, h, q, q + 2, q + 4);
+            double half[2][6];
+            NSArray<KetabLine *> *both = BothLines(box[i], usual, half, gray.bytes, w, h);
+            if (both) {
+                apart[@(i)] = both;
+                memcpy(box[i], half[0], sizeof half[0]);
+                memcpy(box[count], half[1], sizeof half[1]);
+                number[count++] = (int)i;
+                continue;
+            }
+            KetabLine *read = VQKetabRead(gray.bytes, w, h, box[i], box[i] + 2, box[i] + 4);
             if (read) reads[@(i)] = read;
         }
-        if (c) missed = MissedLines(box, (int)lines.count, gray.bytes, w, h);
-        CGContextRelease(c);
+        if (gray) missed = MissedLines(box, number, count, gray.bytes, w, h);
     }
     dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
     NSDictionary<NSNumber *, NSString *> *others = second.count ? TesseractByLine(pieces, second) : @{};
@@ -561,6 +614,10 @@ static NSArray<Piece *> *Compare(NSArray<Piece *> *pieces, NSArray<VNRecognizedT
         if (a == pieces.count) break;
         int32_t line = pieces[a].box.line;
         for (b = a; b < pieces.count && pieces[b].box.line == line;) b++;
+        if (apart[@(line)]) {   // Vision's text for the two is of no use
+            for (KetabLine *read in apart[@(line)]) [result addObjectsFromArray:KetabPieces(read, up, image, extra++)];
+            continue;
+        }
         NSArray<Piece *> *words = [pieces subarrayWithRange:NSMakeRange(a, b - a)];
         NSString *first = Joined(words);
         NSMutableData *vision = CodePoints(first), *other = CodePoints(others[@(line)] ?: @"");
@@ -596,8 +653,8 @@ static NSArray<Piece *> *Compare(NSArray<Piece *> *pieces, NSArray<VNRecognizedT
         q.line = number;
         p.box = q;
     }
-    if (reads.count) *engine = [@"ketab:fa with " stringByAppendingString:*engine];
-    if (second.count) *engine = [*engine stringByAppendingString:reads.count ? @" and tesseract" : @" with tesseract"];
+    if (reads.count || apart.count) *engine = [@"ketab:fa with " stringByAppendingString:*engine];
+    if (second.count) *engine = [*engine stringByAppendingString:reads.count || apart.count ? @" and tesseract" : @" with tesseract"];
     return result;
 }
 

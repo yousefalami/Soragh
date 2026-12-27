@@ -7,6 +7,9 @@
 // Folds one code point for searching Persian/Arabic text.
 // Returns 0 when the character should be ignored (diacritics, ZWNJ, tatweel...).
 uint32_t vq_fold(uint32_t c);
+// Letters of a page's text, without the lines that at least `times` (1 or more) of the pages near it have too: a web site's
+// stamp is no reason to skip OCR. Digits count as equal, so "page 3 of 100" is a stamp too.
+long vq_own_text(const uint32_t *page, long n, const uint32_t *const *near, const long *length, int pages, int times);
 // For text read by an Arabic-only OCR model, which has no pe, che, zhe or gaf.
 uint32_t vq_loose(uint32_t folded);
 
@@ -56,6 +59,10 @@ int vq_trim_line(const uint8_t *page, int pw, int ph, const double beside[6], do
 // band gets the rows [band[0], band[1]) of the middle line, without margins. Returns 0 when out of memory.
 typedef struct { float x, y, dx, dy; } VQColumn;
 int vq_straighten(const uint8_t *g, int w, int h, uint8_t *out, VQColumn *column, int band[2]);
+
+// Vision takes two lines for one where something is stamped across them. If `line` (corners as for vq_cut) is much higher
+// than `usual` and has two rows of ink, out gets the two lines and the result is 1. A big headline has only one row.
+int vq_split_line(const uint8_t *page, int pw, int ph, const double line[6], double usual, double out[2][6]);
 
 // Scales the rows [y0, y1) to `rows` rows: ink 1, paper 0. The picture's rows are `across` bytes apart.
 // Returns the new width, at most `stride`.

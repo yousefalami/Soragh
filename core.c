@@ -32,6 +32,41 @@ uint32_t vq_fold(uint32_t c) {
     return c;
 }
 
+static int line_end(uint32_t c) { return c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029; }
+
+// The next letter of a line, folded, every digit the same. 0 at the end of the line.
+static uint32_t line_letter(const uint32_t *s, long n, long *i) {
+    while (*i < n && !line_end(s[*i])) {
+        uint32_t c = vq_fold(s[(*i)++]);
+        if (c && c != ' ') return c >= '0' && c <= '9' ? '0' : c;
+    }
+    return 0;
+}
+
+long vq_own_text(const uint32_t *page, long n, const uint32_t *const *near, const long *length, int pages, int times) {
+    long own = 0;
+    for (long a = 0; a < n; a++) {
+        long i = a, letters = 0;
+        while (line_letter(page, n, &i)) letters++;
+        int on = 0;
+        for (int k = 0; letters && k < pages; k++) {
+            int seen = 0;
+            for (long b = 0; !seen && b < length[k]; b++) {
+                long p = a, q = b;
+                uint32_t c, d;
+                do { c = line_letter(page, n, &p); d = line_letter(near[k], length[k], &q); } while (c && c == d);
+                seen = c == d;
+                while (q < length[k] && !line_end(near[k][q])) q++;
+                b = q;
+            }
+            on += seen;
+        }
+        if (on < times) own += letters;
+        a = i;
+    }
+    return own;
+}
+
 uint32_t vq_loose(uint32_t c) {
     switch (c) {
         case 0x067E: return 0x0628;   // pe  -> be
@@ -463,6 +498,39 @@ int vq_trim_line(const uint8_t *page, int pw, int ph, const double beside[6], do
     vq_cut_point(b, from, b.h, r);
     double all[6] = { p[0], p[1], q[0], q[1], r[0], r[1] };
     memcpy(place, all, sizeof all);
+    return 1;
+}
+
+int vq_split_line(const uint8_t *page, int pw, int ph, const double line[6], double usual, double out[2][6]) {
+    if (!(usual > 4) || height_of(line) < 2.2 * usual) return 0;
+    VQCut c = vq_cut(line, line + 2, line + 4, 0, 0);
+    if (c.w < 8 || c.h < 16) return 0;
+    long n = (long)c.w * c.h, hist[256] = {0}, all = 0, above = 0;
+    uint8_t *g = malloc((size_t)n);
+    long *row = calloc((size_t)c.h * 2, sizeof *row), *soft = row + c.h;
+    if (!g || !row) { free(g); free(row); return 0; }
+    vq_cut_pixels(page, pw, ph, c, g);
+    for (long i = 0; i < n; i++) hist[g[i]]++;
+    int ink = percentile(hist, n, .03), paper = percentile(hist, n, .6), limit = (ink + paper) / 2;
+    for (long i = 0; i < n; i++) if (g[i] <= limit) { row[i / c.w]++; all++; }
+    free(g);
+    int reach = (int)(usual * .08);
+    for (int y = 0; y < c.h; y++) for (int k = -reach; k <= reach; k++) if (y + k >= 0 && y + k < c.h) soft[y] += row[y + k];
+    int cut = 0;
+    for (int y = c.h * 3 / 10; y <= c.h * 7 / 10; y++) if (!cut || soft[y] < soft[cut]) cut = y;
+    long top = 0, bottom = 0;
+    for (int y = 0; y < c.h; y++) {
+        if (y < cut) { above += row[y]; if (soft[y] > top) top = soft[y]; }
+        else if (soft[y] > bottom) bottom = soft[y];
+    }
+    int two = paper - ink >= 30 && above * 4 >= all && (all - above) * 4 >= all && top >= 3 * soft[cut] && bottom >= 3 * soft[cut];
+    free(row);
+    if (!two) return 0;
+    for (int k = 0; k < 2; k++) {
+        vq_cut_point(c, 0, k ? cut : 0, out[k]);
+        vq_cut_point(c, c.w, k ? cut : 0, out[k] + 2);
+        vq_cut_point(c, 0, k ? c.h : cut, out[k] + 4);
+    }
     return 1;
 }
 
