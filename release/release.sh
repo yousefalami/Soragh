@@ -34,7 +34,7 @@ ditto -c -k --keepParent "$APP" "$ZIP"
 mkdir "$WORK/dmg"
 ditto "$APP" "$WORK/dmg/Soragh.app"
 ln -s /Applications "$WORK/dmg/Applications"
-cp release/first.txt "$WORK/dmg/راهنمای نصب - Read me first.txt"
+cp release/first.txt "$WORK/dmg/Read me first.txt"
 hdiutil create -quiet -volname "Soragh" -srcfolder "$WORK/dmg" -format UDZO "$DMG"
 cp "$DMG" "$OUT/Soragh.dmg"   # the same name in every release, for a link that never changes
 

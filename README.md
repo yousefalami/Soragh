@@ -2,13 +2,13 @@
 
 # Soragh
 
-[فارسی](README.fa.md)
+[Persian](README.fa.md)
 
 A small native macOS PDF reader for scanned Persian and Arabic books, also old ones, and for newspapers. It recognizes the text on your Mac, so you can
 select, copy and search pages that are only pictures. Your books never leave your Mac. The only thing Soragh
 asks the network for is a new version of itself, and you can turn that off.
 
-The name is Persian: سراغ (*so-rāgh*) is a trace, and what you ask for when you look for something.
+The name is Persian: *sorāgh* is a trace, and what you ask for when you look for something.
 
 > **Experimental.** Version 0.3 is young and lightly tested. Keep a copy of PDFs that matter to you.
 
