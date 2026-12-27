@@ -4,7 +4,7 @@
 
 [فارسی](README.fa.md)
 
-A small native macOS PDF reader for scanned Persian and Arabic books. It recognizes the text on your Mac, so you can
+A small native macOS PDF reader for scanned Persian and Arabic books, also old ones, and for newspapers. It recognizes the text on your Mac, so you can
 select, copy and search pages that are only pictures. Your books never leave your Mac. The only thing Soragh
 asks the network for is a new version of itself, and you can turn that off.
 
@@ -111,7 +111,9 @@ Logic that needs no Apple framework belongs in `core.c`, with a test in `test_co
 
 ## License
 
-[MIT](LICENSE) © 2026 [Yousef Alami](https://github.com/yousefalami)
+© 2026 [Yousef Alami](https://github.com/yousefalami). Soragh is free software under the [GNU General Public License, version 3](LICENSE):
+use it, change it and pass it on, but whoever passes on a changed version must do so under the same license and with its source code.
+Versions before 0.3.3 were under the MIT license.
 
 The model in `Ketab/` is by Nima Akbarzadeh ([@iw4p](https://github.com/iw4p)), under the [Apache License 2.0](Ketab/LICENSE).
 The finished app also contains [Tesseract](https://github.com/tesseract-ocr/tesseract) (Apache License 2.0) and

@@ -9,6 +9,7 @@
 
 نصب چیز دیگری لازم نیست. نسخه‌های بعدی را خود سراغ پیدا می‌کند و بعد از پرسیدن از شما نصب می‌کند.
 برای خواندن متن فارسی macOS 13 یا بالاتر لازم است.
+سراغ نرم‌افزار آزاد است (مجوز GPL نسخهٔ ۳) و کد آن در نشانی پایین صفحه است.
 
 
 Install
@@ -20,5 +21,6 @@ Install
 
 Nothing else needs to be installed. Soragh finds later versions itself and asks before it installs them.
 Reading Persian needs macOS 13 or later.
+Soragh is free software (GNU GPL, version 3). Its source code is here:
 
 https://github.com/yousefalami/Soragh

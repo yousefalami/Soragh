@@ -30,6 +30,7 @@ clang "${ARCHS[@]}" -mmacosx-version-min=11.0 -O2 -fobjc-arc -Wall -Wno-deprecat
     -o "$APP/Contents/MacOS/Soragh"
 cp icon/Soragh.icns "$APP/Contents/Resources/Soragh.icns"
 cp Ketab/alphabet.json "$APP/Contents/Resources/Ketab.json"
+cp LICENSE "$APP/Contents/Resources/LICENSE.txt"
 cp Ketab/LICENSE "$APP/Contents/Resources/Ketab-LICENSE.txt"
 for W in 128 256 384 512 768 1024 1280 1600; do   # one model for each width in Ketab.m, all with the same weights
     python3 -I Ketab/fixed.py Ketab/Ketab.mlpackage "$WORK/$W.mlpackage" $W
