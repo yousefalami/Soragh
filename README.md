@@ -8,6 +8,10 @@ A small native macOS PDF reader for scanned Persian and Arabic books, also old o
 select, copy and search pages that are only pictures. Your books never leave your Mac. The only thing Soragh
 asks the network for is a new version of itself, and you can turn that off.
 
+[![Soragh reads a scanned page, copies its text and searches it](docs/soragh.gif)](https://youtu.be/qbYvXDr9hoE)
+
+**[Watch the video](https://youtu.be/qbYvXDr9hoE)** (53 seconds): a magazine from 1944, a newspaper from 1945 and a book with pale print.
+
 The name is Persian: *sorāgh* is a trace, and what you ask for when you look for something.
 
 > **Experimental.** Version 0.3 is young and lightly tested. Keep a copy of PDFs that matter to you.
@@ -35,6 +39,12 @@ that it was signed with the author's key, and replaces itself. Turn that off wit
 - Reads pages that were scanned sideways, and can turn them upright on screen
 
 The original PDF changes only when you save annotations.
+
+| Select and copy | Search |
+| --- | --- |
+| ![Two lines of a scanned page are selected](docs/select.jpg) | ![Results for a word on two scanned pages](docs/search.jpg) |
+
+Pages shown: the magazine *Yadgar*, 1944, public domain, from [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Yadegar_Volume_1_Issue_1.pdf).
 
 ## Persian accuracy
 
