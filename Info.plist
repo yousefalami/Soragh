@@ -8,8 +8,8 @@
 	<key>CFBundleIdentifier</key><string>io.github.yousefalami.soragh</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleIconFile</key><string>Soragh</string>
-	<key>CFBundleShortVersionString</key><string>0.3.4</string>
-	<key>CFBundleVersion</key><string>7</string>
+	<key>CFBundleShortVersionString</key><string>0.3.5</string>
+	<key>CFBundleVersion</key><string>8</string>
 	<key>LSMinimumSystemVersion</key><string>11.0</string>
 	<key>NSHighResolutionCapable</key><true/>
 	<key>NSPrincipalClass</key><string>NSApplication</string>

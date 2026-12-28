@@ -29,6 +29,7 @@ that it was signed with the author's key, and replaces itself. Turn that off wit
 - Says when pages have not been read yet, and adds their results to the list as they are read
 - Exports a searchable PDF or plain text
 - Highlights, notes and bookmarks
+- Remembers how you like to read, and **Soragh > Restore Default Settings…** brings back the original settings
 - Crops scan margins on screen, without changing the file
 - Right-to-left two-page view
 - Reads pages that were scanned sideways, and can turn them upright on screen
@@ -94,7 +95,7 @@ Soragh.app/Contents/MacOS/Soragh --embed book.pdf out.pdf [first last] [vision|k
 Pages are read on your Mac and sent nowhere. Once a day Soragh asks GitHub for the number of the newest version, without anything
 about you or your books; GitHub sees your IP address, as with any page you open there.
 
-Recognized text is saved unencrypted in `~/Library/Application Support/Soragh/OCR`, so a page is read only once.
+Recognized text is saved unencrypted in `~/Library/Application Support/Soragh/OCR`, so a page is read only once, also after you rename or move the PDF.
 **OCR > Delete Recognized Text** removes it for the open PDF. Text from a PDF that needs a password is never saved there.
 
 ## Known gaps

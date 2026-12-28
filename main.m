@@ -2,6 +2,7 @@
 // Author: Yousef Alami - https://github.com/yousefalami
 #import <Cocoa/Cocoa.h>
 #import <PDFKit/PDFKit.h>
+#import <CommonCrypto/CommonDigest.h>
 #import "OCR.h"
 #import "Ketab.h"
 #import "Update.h"
@@ -40,6 +41,65 @@ static BOOL SameFile(NSURL *a, NSURL *b) {
     [a.URLByResolvingSymlinksInPath getResourceValue:&x forKey:NSURLFileResourceIdentifierKey error:NULL];
     [b.URLByResolvingSymlinksInPath getResourceValue:&y forKey:NSURLFileResourceIdentifierKey error:NULL];
     return x && [x isEqual:y];
+}
+
+// Names a PDF after what is in it, so that it is known again under another name or in another folder. A big file is
+// not read whole: its size and 16 pieces from the first to the last byte tell two books apart. nil when it can't be read.
+static NSString *FileID(NSURL *url) {
+    NSFileHandle *f = [NSFileHandle fileHandleForReadingFromURL:url error:NULL];
+    if (!f) return nil;
+    const uint64_t piece = 65536, pieces = 16;
+    uint64_t size = 0;
+    CC_SHA256_CTX c;
+    CC_SHA256_Init(&c);
+    @try {
+        size = [f seekToEndOfFile];
+        CC_SHA256_Update(&c, &size, sizeof size);
+        for (uint64_t i = 0; i < pieces; i++) {
+            uint64_t at = size <= piece * pieces ? i * piece : (size - piece) / (pieces - 1) * i;
+            if (i == pieces - 1 && size > piece) at = MAX(at, size - piece);
+            if (at >= size) break;
+            [f seekToFileOffset:at];
+            NSData *d = [f readDataOfLength:piece];
+            CC_SHA256_Update(&c, d.bytes, (CC_LONG)d.length);
+        }
+    } @catch (NSException *e) { return nil; }
+    uint8_t h[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(h, &c);
+    NSMutableString *s = [NSMutableString string];
+    for (int i = 0; i < 16; i++) [s appendFormat:@"%02x", h[i]];
+    return s;
+}
+
+// What Soragh remembers about single PDFs: LastPage, Bookmarks, Turns, Views. Kept under the file's contents, and under
+// its path too, for a PDF that another app changed.
+static id Kept(NSString *what, NSURL *url, NSString *fileID) {
+    NSDictionary *all = [[NSUserDefaults standardUserDefaults] dictionaryForKey:what];
+    return (fileID ? all[fileID] : nil) ?: all[url.path];
+}
+static void Keep(NSString *what, NSURL *url, NSString *fileID, id value) {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    NSMutableDictionary *all = [([d dictionaryForKey:what] ?: @{}) mutableCopy];
+    if (fileID) all[fileID] = value;
+    all[url.path] = value;
+    [d setObject:all forKey:what];
+}
+
+// Everything the reader can change about Soragh itself. "Restore Default Settings" deletes these and nothing else.
+static NSArray<NSString *> *SettingKeys(void) {
+    return @[ @"TwoPages", @"RightToLeft", @"CoverAlone", @"HideSide", @"SideTab", @"SideWidth", @"WindowSize", @"Views",
+              @"SearchMode", @"SearchWhole", @"SearchSimilar", @"SearchAll", @"OCRManual", @"OCREngine", @"OCRNoCorrection",
+              @"OCRLanguages", @"TesseractLanguages", @"UpdateManual" ];
+}
+static CGFloat SideWidth(void) {
+    double w = [[NSUserDefaults standardUserDefaults] doubleForKey:@"SideWidth"];
+    return w > 0 ? MIN(MAX(w, 200), 420) : 260;
+}
+static NSSize WindowSize(void) {
+    NSString *kept = [[NSUserDefaults standardUserDefaults] stringForKey:@"WindowSize"];
+    NSSize z = kept ? NSSizeFromString(kept) : NSZeroSize, room = [NSScreen mainScreen].visibleFrame.size;
+    if (!(z.width >= 600 && z.height >= 400)) z = NSMakeSize(1100, 800);
+    return room.width >= 600 ? NSMakeSize(MIN(z.width, room.width), MIN(z.height, room.height - 28)) : z;   // 28: the title
 }
 
 // Folded text of one page: code points plus the UTF-16 range each one came from.
@@ -255,7 +315,8 @@ static Margins Combine(const Margins *m, int n) {
              done:(void (^)(OCRPage *result, NSError *error))done;
 - (void)exportSearchable:(NSURL *)url done:(void (^)(BOOL ok))done;
 - (void)exportText:(NSURL *)url done:(void (^)(BOOL ok))done;
-- (void)fileWasSaved;   // same pages, new modification date: keep the saved OCR
+- (void)fileWasSaved;   // same pages, new contents: keep the saved OCR
+- (void)fileWasCopied:(NSURL *)copy;   // the same for a copy with annotations
 - (void)forgetOCR;      // deletes this document's saved text
 @end
 
@@ -351,15 +412,19 @@ static NSArray<Hit *> *FindOnPage(Query *q, Folded *f, NSString *s, NSInteger pa
     return self;
 }
 
-// Named after the file's path, size and date, so a changed file never gets old text.
-- (NSURL *)storeURL {
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSDictionary *a = [fm attributesOfItemAtPath:_url.path error:NULL];
+static NSURL *StoreFolder(NSString *name) {
+    NSURL *base = [[NSFileManager defaultManager] URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:NULL];
+    return [base URLByAppendingPathComponent:[@"Soragh/OCR/" stringByAppendingString:name]];
+}
+// Named after what is in the file, so a changed file never gets old text and a moved one keeps its own.
+- (NSURL *)storeURL { return StoreFolder(FileID(_url) ?: [self oldName]); }
+// Until 0.3.4 the name came from the file's path, size and date.
+- (NSString *)oldName {
+    NSDictionary *a = [[NSFileManager defaultManager] attributesOfItemAtPath:_url.path error:NULL];
     NSString *id_ = [NSString stringWithFormat:@"%@|%llu|%.3f", _url.path, a.fileSize, a.fileModificationDate.timeIntervalSince1970];
     uint64_t hash = 14695981039346656037ULL;
     for (const char *c = id_.UTF8String; *c; c++) hash = (hash ^ (uint8_t)*c) * 1099511628211ULL;
-    NSURL *base = [fm URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:YES error:NULL];
-    return [base URLByAppendingPathComponent:[NSString stringWithFormat:@"Soragh/OCR/%016llx", hash]];
+    return [NSString stringWithFormat:@"%016llx", hash];
 }
 - (void)fileWasSaved {
     dispatch_async(_queue, ^{
@@ -367,6 +432,12 @@ static NSArray<Hit *> *FindOnPage(Query *q, Folded *f, NSString *s, NSInteger pa
         if ([now isEqual:self->_store]) return;
         [[NSFileManager defaultManager] moveItemAtURL:self->_store toURL:now error:NULL];
         self->_store = now;
+    });
+}
+- (void)fileWasCopied:(NSURL *)copy {
+    dispatch_async(_queue, ^{
+        NSString *name = FileID(copy);
+        if (name) [[NSFileManager defaultManager] copyItemAtURL:self->_store toURL:StoreFolder(name) error:NULL];
     });
 }
 - (void)forgetOCR {
@@ -378,6 +449,8 @@ static NSArray<Hit *> *FindOnPage(Query *q, Folded *f, NSString *s, NSInteger pa
 }
 - (void)loadSaved:(void (^)(NSDictionary<NSNumber *, OCRPage *> *))done {
     dispatch_async(_queue, ^{
+        NSURL *old = StoreFolder([self oldName]);
+        if (![old isEqual:self->_store]) [[NSFileManager defaultManager] moveItemAtURL:old toURL:self->_store error:NULL];   // not over newer text
         for (NSURL *f in [[NSFileManager defaultManager] contentsOfDirectoryAtURL:self->_store includingPropertiesForKeys:nil options:0 error:NULL]) {
             if (![f.pathExtension isEqualToString:@"plist"]) continue;
             NSDictionary *d = [NSDictionary dictionaryWithContentsOfURL:f error:NULL];
@@ -538,7 +611,8 @@ static NSArray<Hit *> *FindOnPage(Query *q, Folded *f, NSString *s, NSInteger pa
 - (void)markDirty;
 - (void)deleteAnnotation:(PDFAnnotation *)a;
 - (void)goToHit:(Hit *)h;
-- (void)rememberPage;
+- (void)rememberPage;   // and how the window looks
+- (void)settingsWereReset;
 - (BOOL)hasOCRSelection;
 - (void)copyOCRSelection:(id)sender;
 - (void)drawOverlay:(NSView *)overlay;
@@ -590,6 +664,7 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
 @implementation DocController {
     PDFDocument *_doc;
     NSDate *_modDate;
+    NSString *_id;                     // see FileID
     ReaderView *_view;
     NSSplitView *_split;
     NSView *_side;
@@ -646,7 +721,7 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
     }
     if (doc.pageCount == 0) { Tell(@"This PDF has no pages", nil); return nil; }
 
-    NSWindow *w = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1100, 800)
+    NSWindow *w = [[NSWindow alloc] initWithContentRect:(NSRect){ NSZeroPoint, WindowSize() }
                                              styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                                                        NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
                                                backing:NSBackingStoreBuffered defer:YES];
@@ -654,6 +729,11 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
         _url = url;
         _doc = doc;
         _modDate = ModDate(url);
+        _id = FileID(url);
+        for (NSString *what in @[ @"LastPage", @"Bookmarks", @"Turns" ]) {   // under the new path, or the contents (since 0.3.5)
+            id kept = Kept(what, url, _id);
+            if (kept) Keep(what, url, _id, kept);
+        }
         _hits = @[];
         _reader = [[PageReader alloc] initWithURL:url password:pw];
         _ocr = [NSMutableDictionary dictionary];
@@ -666,17 +746,24 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
         w.tabbingIdentifier = @"Soragh";
         w.tabbingMode = NSWindowTabbingModePreferred;
         w.minSize = NSMakeSize(600, 400);
-        _turns = [([[NSUserDefaults standardUserDefaults] dictionaryForKey:@"Turns"][url.path] ?: @{}) mutableCopy];
+        _turns = [(Kept(@"Turns", url, _id) ?: @{}) mutableCopy];
         [self applyTurns:1];
         [self buildUI];
         [self refreshTitle];
         [w center];
         [self startOCR];
-        NSNumber *last = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"LastPage"][url.path];
+        NSNumber *last = Kept(@"LastPage", url, _id);
         if (last && last.unsignedIntegerValue < doc.pageCount) {
             NSUInteger n = last.unsignedIntegerValue;
             dispatch_async(dispatch_get_main_queue(), ^{ [self goToIndex:n]; });
         }
+        NSDictionary *view = Kept(@"Views", url, _id);
+        double zoom = [view[@"zoom"] doubleValue];
+        if (zoom >= 0.05 && zoom <= 20) {
+            _view.autoScales = NO;
+            _view.scaleFactor = zoom;
+        }
+        if ([view[@"crop"] boolValue]) [self crop:NO];
     }
     return self;
 }
@@ -815,9 +902,9 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
     [self addPane:[self tableIn:NSMakeRect(0, 0, S, ph) table:&m action:@selector(markClicked:)]];
     _marks = m;
 
-    _view.displayMode = kPDFDisplaySinglePageContinuous;
     _view.document = _doc;
     _view.autoScales = YES;
+    [self applySettings];
     thumbs.PDFView = _view;
 
     NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
@@ -832,6 +919,36 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
     if (page) [nc addObserver:self selector:@selector(refreshOverlay:) name:NSViewFrameDidChangeNotification object:page];
     [self viewChanged:nil];
     [self.window makeFirstResponder:_view];
+}
+
+// How the reader left things the last time.
+- (void)applySettings {
+    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+    NSInteger (^among)(NSString *, NSInteger) = ^(NSString *key, NSInteger last) { return MIN(MAX([d integerForKey:key], 0), last); };
+    [self layoutChanged:^{
+        self->_view.displayMode = [d boolForKey:@"TwoPages"] ? kPDFDisplayTwoUpContinuous : kPDFDisplaySinglePageContinuous;
+        self->_view.displaysRTL = [d boolForKey:@"RightToLeft"];
+        self->_view.displaysAsBook = [d boolForKey:@"CoverAlone"];
+    }];
+    [_mode selectItemAtIndex:among(@"SearchMode", SearchAny)];
+    _whole.state = [d boolForKey:@"SearchWhole"];
+    _similar.state = [d boolForKey:@"SearchSimilar"];
+    _all.state = [d boolForKey:@"SearchAll"];
+    _tabs.selectedSegment = among(@"SideTab", 2);
+    [_panes selectTabViewItemAtIndex:_tabs.selectedSegment];
+    _side.hidden = [d boolForKey:@"HideSide"];
+    [_split adjustSubviews];
+    if (!_side.hidden) [_split setPosition:SideWidth() ofDividerAtIndex:0];
+}
+- (void)settingsWereReset {
+    NSUInteger here = [self pageIndex];
+    [self applySettings];
+    if (_cropOn) [self applyCrop:NO];
+    _view.autoScales = YES;
+    if (!(self.window.styleMask & NSWindowStyleMaskFullScreen)) [self.window setContentSize:WindowSize()];
+    if (_query) [self runSearch:nil];
+    dispatch_async(dispatch_get_main_queue(), ^{ [self goToIndex:here]; });   // once the pages have their new size
+    [self recognizeSoon];
 }
 
 - (BOOL)splitView:(NSSplitView *)s shouldAdjustSizeOfSubview:(NSView *)v { return v != _side; }
@@ -878,8 +995,10 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
 - (void)selectTab:(NSInteger)i {
     if ([_split isSubviewCollapsed:_side] || _side.hidden) {
         _side.hidden = NO;
-        [_split setPosition:260 ofDividerAtIndex:0];
+        [_split setPosition:SideWidth() ofDividerAtIndex:0];
     }
+    [[NSUserDefaults standardUserDefaults] setBool:NO forKey:@"HideSide"];
+    [[NSUserDefaults standardUserDefaults] setInteger:i forKey:@"SideTab"];
     _tabs.selectedSegment = i;
     [_panes selectTabViewItemAtIndex:i];
     if (i == 1) [self.window makeFirstResponder:_search];
@@ -891,6 +1010,7 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
 - (void)toggleSide:(id)sender {
     _side.hidden = !_side.hidden;
     [_split adjustSubviews];
+    [[NSUserDefaults standardUserDefaults] setBool:_side.hidden forKey:@"HideSide"];
 }
 
 - (NSInteger)numberOfRowsInTableView:(NSTableView *)t {
@@ -928,13 +1048,10 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
 #pragma mark Bookmarks (kept in the app's preferences, the PDF is not changed)
 
 - (NSArray<NSDictionary *> *)marks {
-    return [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"Bookmarks"][self.url.path] ?: @[];
+    return Kept(@"Bookmarks", self.url, _id) ?: @[];
 }
 - (void)setMarks:(NSArray<NSDictionary *> *)marks {
-    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    NSMutableDictionary *all = [([d dictionaryForKey:@"Bookmarks"] ?: @{}) mutableCopy];
-    all[self.url.path] = marks.count ? marks : nil;
-    [d setObject:all forKey:@"Bookmarks"];
+    Keep(@"Bookmarks", self.url, _id, marks);
     [_marks reloadData];
 }
 - (void)toggleBookmark:(id)sender {
@@ -962,6 +1079,13 @@ static AppDelegate *App(void) { return (AppDelegate *)NSApp.delegate; }
 #pragma mark Search
 
 - (void)runSearch:(id)sender {
+    if (sender) {
+        NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
+        [d setInteger:_mode.indexOfSelectedItem forKey:@"SearchMode"];
+        [d setBool:_whole.state == NSControlStateValueOn forKey:@"SearchWhole"];
+        [d setBool:_similar.state == NSControlStateValueOn forKey:@"SearchSimilar"];
+        [d setBool:_all.state == NSControlStateValueOn forKey:@"SearchAll"];
+    }
     _token.cancelled = YES;
     CancelToken *token = _token = [[CancelToken alloc] init];
     Query *q = _query = [[Query alloc] initWithString:_search.stringValue mode:(SearchMode)_mode.indexOfSelectedItem
@@ -1511,7 +1635,8 @@ static const NSUInteger AheadPages = 5;   // enough to turn pages without waitin
 
 #pragma mark Margins
 
-- (void)toggleCrop:(id)sender {
+- (void)toggleCrop:(id)sender { [self crop:YES]; }
+- (void)crop:(BOOL)asked {   // not asked: cropped the last time, too
     if (_cropBusy) return;
     if (_cropOn) { [self applyCrop:NO]; return; }
     if (_odd.ok || _even.ok) { [self applyCrop:YES]; return; }
@@ -1525,7 +1650,7 @@ static const NSUInteger AheadPages = 5;   // enough to turn pages without waitin
         me->_even = even;
         me->_odd = odd;
         if (even.ok) [me applyCrop:YES];
-        else Tell(@"No text block found to crop to", nil);
+        else if (asked) Tell(@"No text block found to crop to", nil);
         [me viewChanged:nil];
     }];
 }
@@ -1571,10 +1696,7 @@ static const NSUInteger AheadPages = 5;   // enough to turn pages without waitin
         self->_turns[@(i).stringValue] = t ? @(t) : nil;
     }];
     [self applyTurns:1];
-    NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    NSMutableDictionary *all = [([d dictionaryForKey:@"Turns"] ?: @{}) mutableCopy];
-    all[self.url.path] = _turns.count ? [_turns copy] : nil;
-    [d setObject:all forKey:@"Turns"];
+    Keep(@"Turns", self.url, _id, [_turns copy]);
     [_view layoutDocumentView];
     [self goToIndex:here];
     [self viewChanged:nil];
@@ -1605,10 +1727,18 @@ static const NSUInteger AheadPages = 5;   // enough to turn pages without waitin
     change();
     [self goToIndex:here];
 }
-- (void)singlePage:(id)sender { [self layoutChanged:^{ self->_view.displayMode = kPDFDisplaySinglePageContinuous; }]; }
-- (void)twoPages:(id)sender { [self layoutChanged:^{ self->_view.displayMode = kPDFDisplayTwoUpContinuous; }]; }
-- (void)toggleRTL:(id)sender { [self layoutChanged:^{ self->_view.displaysRTL = !self->_view.displaysRTL; }]; }
-- (void)toggleCover:(id)sender { [self layoutChanged:^{ self->_view.displaysAsBook = !self->_view.displaysAsBook; }]; }
+- (void)set:(BOOL)on forKey:(NSString *)key {
+    [[NSUserDefaults standardUserDefaults] setBool:on forKey:key];
+    [self layoutChanged:^{
+        if ([key isEqualToString:@"TwoPages"]) self->_view.displayMode = on ? kPDFDisplayTwoUpContinuous : kPDFDisplaySinglePageContinuous;
+        if ([key isEqualToString:@"RightToLeft"]) self->_view.displaysRTL = on;
+        if ([key isEqualToString:@"CoverAlone"]) self->_view.displaysAsBook = on;
+    }];
+}
+- (void)singlePage:(id)sender { [self set:NO forKey:@"TwoPages"]; }
+- (void)twoPages:(id)sender { [self set:YES forKey:@"TwoPages"]; }
+- (void)toggleRTL:(id)sender { [self set:!_view.displaysRTL forKey:@"RightToLeft"]; }
+- (void)toggleCover:(id)sender { [self set:!_view.displaysAsBook forKey:@"CoverAlone"]; }
 - (void)goToPageNumber:(id)sender {
     NSString *s = Ask(@"Go to page", [NSString stringWithFormat:@"1 to %lu", (unsigned long)_doc.pageCount], @"", NO);
     if (!s) return;
@@ -1661,13 +1791,23 @@ static const NSUInteger AheadPages = 5;   // enough to turn pages without waitin
     if (!ok) Tell(@"Couldn't save the file", e.localizedDescription ?: @"Write error (disk full or read-only?).");
     return ok;
 }
+// The file has new contents now: what is kept about it has to follow.
+- (void)wasSaved {
+    [_reader fileWasSaved];
+    NSArray *marks = [self marks];
+    _id = FileID(self.url);
+    if (marks.count) [self setMarks:marks];
+    if (_turns.count) Keep(@"Turns", self.url, _id, [_turns copy]);
+    _modDate = ModDate(self.url);
+}
 - (BOOL)saveAsCopy {
     NSSavePanel *p = [NSSavePanel savePanel];
     p.allowedFileTypes = @[ @"pdf" ];
     p.nameFieldStringValue = [self.url.lastPathComponent.stringByDeletingPathExtension stringByAppendingString:@" (copy).pdf"];
     if ([p runModal] != NSModalResponseOK || !p.URL) return NO;
     if (![self writeTo:p.URL]) return NO;
-    if ([p.URL.path isEqualToString:self.url.path]) _modDate = ModDate(self.url);
+    if ([p.URL.path isEqualToString:self.url.path]) [self wasSaved];
+    else [_reader fileWasCopied:p.URL];
     _dirty = NO;
     [self refreshTitle];
     return YES;
@@ -1683,8 +1823,7 @@ static const NSUInteger AheadPages = 5;   // enough to turn pages without waitin
         return [self saveAsCopy];
     }
     if (![self writeTo:self.url]) return NO;
-    [_reader fileWasSaved];
-    _modDate = ModDate(self.url);
+    [self wasSaved];
     _dirty = NO;
     [self refreshTitle];
     return YES;
@@ -1706,10 +1845,16 @@ static const NSUInteger AheadPages = 5;   // enough to turn pages without waitin
     return r == NSAlertThirdButtonReturn;
 }
 - (void)rememberPage {
+    Keep(@"LastPage", self.url, _id, @([self pageIndex]));
+    NSMutableDictionary *view = [NSMutableDictionary dictionary];
+    if (!_view.autoScales) view[@"zoom"] = @(_view.scaleFactor);
+    if (_cropOn) view[@"crop"] = @YES;
+    if (view.count || Kept(@"Views", self.url, _id)) Keep(@"Views", self.url, _id, view);
     NSUserDefaults *d = [NSUserDefaults standardUserDefaults];
-    NSMutableDictionary *all = [([d dictionaryForKey:@"LastPage"] ?: @{}) mutableCopy];
-    all[self.url.path] = @([self pageIndex]);
-    [d setObject:all forKey:@"LastPage"];
+    BOOL hidden = _side.hidden || [_split isSubviewCollapsed:_side];
+    [d setBool:hidden forKey:@"HideSide"];
+    if (!hidden) [d setDouble:_side.frame.size.width forKey:@"SideWidth"];
+    if (!(self.window.styleMask & NSWindowStyleMaskFullScreen)) [d setObject:NSStringFromSize(self.window.contentView.frame.size) forKey:@"WindowSize"];
 }
 - (BOOL)windowShouldClose:(NSWindow *)w { return [self confirmClose]; }
 - (void)windowWillClose:(NSNotification *)n {
@@ -1770,6 +1915,19 @@ static const NSUInteger AheadPages = 5;   // enough to turn pages without waitin
 - (void)reportProblem:(id)sender { [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:[VQProjectPage stringByAppendingString:@"/issues/new"]]]; }
 - (void)checkForUpdates:(id)sender { VQUpdateCheckNow(); }
 - (void)toggleUpdates:(id)sender { VQUpdateSetAutomatic(!VQUpdateAutomatic()); }
+- (void)restoreDefaults:(id)sender {
+    NSAlert *a = [[NSAlert alloc] init];
+    a.messageText = @"Restore all settings to their defaults?";
+    a.informativeText = @"This covers how pages and the window look, search, text recognition and automatic updates.\n\n"
+                         "Your bookmarks, highlights, turned pages and recognized text stay.";
+    [a addButtonWithTitle:@"Restore Defaults"];
+    [a addButtonWithTitle:@"Cancel"];
+    if ([a runModal] == NSAlertFirstButtonReturn) [self restoreDefaults];
+}
+- (void)restoreDefaults {
+    for (NSString *key in SettingKeys()) [[NSUserDefaults standardUserDefaults] removeObjectForKey:key];
+    for (DocController *d in self.docs) [d settingsWereReset];
+}
 - (BOOL)validateMenuItem:(NSMenuItem *)i {
     if (i.action == @selector(toggleUpdates:)) i.state = VQUpdateAutomatic();
     return YES;
@@ -1827,6 +1985,7 @@ static NSMenuItem *Add(NSMenu *m, NSString *title, SEL action, NSString *key, NS
     Add(m, @"About Soragh", @selector(showAbout:), @"", 0).target = self;
     Add(m, @"Check for Updates…", @selector(checkForUpdates:), @"", 0).target = self;
     Add(m, @"Check for Updates Automatically", @selector(toggleUpdates:), @"", 0).target = self;
+    Add(m, @"Restore Default Settings…", @selector(restoreDefaults:), @"", 0).target = self;
     [m addItem:[NSMenuItem separatorItem]];
     Add(m, @"Hide Soragh", @selector(hide:), @"h", 0);
     Add(m, @"Quit Soragh", @selector(terminate:), @"q", 0);
